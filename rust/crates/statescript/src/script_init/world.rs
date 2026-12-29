@@ -17,18 +17,6 @@ use crate::{
 
 pub use super::world_types::*;
 
-/// Evaluated operands for a scripted physics explosion.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PhysicsExplosion {
-    pub center: [f64; 3],
-    pub radius: f64,
-    pub direction: Option<[f64; 3]>,
-    /// The authored `m_6EFD110C` term.
-    pub strength: f64,
-    /// The authored `m_65438EEB` term.
-    pub impulse: f64,
-}
-
 pub trait World {
     /// Explicit native engine-role policy, independent of authored client/server flags.
     fn persistent_message_policy(
@@ -922,6 +910,17 @@ pub trait World {
     /// Whether static geometry leaves the segment clear. None is unavailable.
     fn spatial_line_clear(&self, _origin: [f64; 3], _target: [f64; 3]) -> Option<bool> {
         None
+    }
+
+    /// Hosts with dynamic barriers can also check the path to this recipient.
+    fn radial_health_line_clear(
+        &self,
+        _site: Site,
+        _target: u32,
+        origin: [f64; 3],
+        position: [f64; 3],
+    ) -> Option<bool> {
+        self.spatial_line_clear(origin, position)
     }
 
     /// Profile 002C selects static ability collision in build 104319.

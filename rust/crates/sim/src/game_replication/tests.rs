@@ -37,6 +37,7 @@ mod owner_reselection;
 mod owner_startup_health;
 mod owner_swept_motion;
 mod owner_synchronous_fault;
+mod owner_teleport;
 mod owner_walk;
 mod payload;
 mod payload_activation;

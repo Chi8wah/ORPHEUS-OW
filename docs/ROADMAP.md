@@ -1,5 +1,7 @@
 # Restoration Roadmap (`rust`)
 
+- Recheck [the reported Shadow Step failure](https://github.com/leafall903/ORPHEUS/issues/216) with the prepared Reaper body from targeting through confirmation, cancellation and cooldown. Compare the [synthetic room results](../fixtures/behavior/reaper-room-v1.json) with actual lifesteal, Wraith immunity and cancellation, and Death Blossom timing and targeting through barriers. Check primary falloff, armour and reload using the prepared weapon. Record client observations separately.
+
 - Verify authored overtime chase lifetimes across re-entry and late joins before retiring the compatibility clock.
 
 - Verify the native random index and sampling algorithm before switching live stage rotation. Verify tag selection and sphere creation from a running mode graph, then check body scripts, field contact and goal delivery.

@@ -1,5 +1,16 @@
 # Verification & Parity State (`rust`)
 
+### Reaper regression coverage
+
+The macOS headless checks based on `f924c46d` exercise a 20-pellet primary volley,
+settled damage routing to passive and charge listeners, and the owner motion path
+after a teleport destination has been resolved. The [room tests](../rust/crates/sim/src/game_combat/tests/reaper.rs)
+also check self-healing from settled damage, cleanse and immunity expiry, early
+cancellation, and periodic area damage with and without an opposing barrier.
+The fixtures supply synthetic damage, input and timing.
+Run `cargo test --locked -p orpheus-sim --lib -- reaper:: reaper_ passive_damage:: owner_teleport::`.
+The prepared body and original client remain unverified in this run.
+
 ### Selectable Practice Range targets
 
 On build 104319, the prepared room test puts Doomfist 1.5 m and 4 m in front of a selectable Doomfist target and holds Rocket Punch for 50 commands. The target takes damage and moves forward in both cases. In a separate catalog test, a 10-point hit leaves observer HUD health equal to the settled total on all 32 targets, including armoured heroes. The script retains its projection after lethal damage. The [respawn fixture](../fixtures/behavior/selectable-target-respawn-v1.json) covers identity, pool composition and reselection with synthetic data.

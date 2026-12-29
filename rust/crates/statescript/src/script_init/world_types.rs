@@ -19,6 +19,18 @@ pub struct Site {
     pub node: Option<u16>,
 }
 
+/// Evaluated operands for a scripted physics explosion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PhysicsExplosion {
+    pub center: [f64; 3],
+    pub radius: f64,
+    pub direction: Option<[f64; 3]>,
+    /// The authored `m_6EFD110C` term.
+    pub strength: f64,
+    /// The authored `m_65438EEB` term.
+    pub impulse: f64,
+}
+
 /// Physical rail feedback sampled by the host at the component's current time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RailArrival {

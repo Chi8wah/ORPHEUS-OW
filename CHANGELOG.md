@@ -4,6 +4,16 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+### Damage passives, teleport landings and area effects
+
+- Damage passives now receive each settled hit once at its original amount.
+  Only the ultimate meter receives the room's charge multiplier.
+- Teleporting to the current capsule origin no longer triggers a raised
+  landing attempt.
+- Scripted radial health effects that require line of sight now check opposing
+  barriers and solid walls in the sampled room frame. Allied panels allow the
+  effect through. These fixes have synthetic headless coverage on macOS.
+
 ### Venom Mine deployed-actor lifecycle on the authored ECS route
 
 - **Terminal notice at the event, model retired on the acknowledgement:** A

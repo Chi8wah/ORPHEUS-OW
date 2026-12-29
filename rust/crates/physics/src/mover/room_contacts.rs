@@ -232,6 +232,11 @@ impl Mover {
             return Ok(());
         };
         let origin = self.capsule_origin(feet);
+        // relocate_if_clear also returns false for an unchanged origin.
+        // Only a blocked landing should try the raised destination.
+        if origin == self.body.position() {
+            return Ok(());
+        }
         if self.body.relocate_if_clear(origin, blockers)? {
             self.pose.position = feet;
             self.pose.velocity = [0.0; 3];

@@ -1705,6 +1705,7 @@ mod placed_radius;
 mod placement_recipients;
 mod profiled_radius;
 mod projectile_expiry;
+mod reaper;
 mod settled_bonus;
 mod swept_displacement;
 
