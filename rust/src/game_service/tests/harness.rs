@@ -38,6 +38,24 @@ pub fn fixture() -> Schemas {
     .unwrap()
 }
 
+/// Wait for one loopback datagram without advancing the simulated clock.
+pub(super) fn receive_request(state: &mut State, server: &UdpSocket, now: Duration) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut buffer = [0; MAX_DATAGRAM];
+    loop {
+        match server.recv_from(&mut buffer) {
+            Ok((len, source)) => {
+                state.receive(server, &buffer[..len], source, now).unwrap();
+                return;
+            }
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                thread::yield_now();
+            }
+            Err(err) => panic!("loopback request was not received: {err}"),
+        }
+    }
+}
+
 pub struct Client {
     pub socket: ClientSocket,
     pub cipher: LinkCipher,
