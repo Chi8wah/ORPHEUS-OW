@@ -222,6 +222,17 @@ pub(crate) struct RoomPet {
 }
 
 impl RoomPet {
+    /// Independent weapons and structural children never share a pad lifecycle.
+    fn can_pair(&self, graphs: Option<&GraphStore>) -> bool {
+        self.attach.is_none()
+            && self.parent_pet.is_none()
+            && !self.solid_wall
+            && !self.is_barrier
+            && self.receiver.is_none()
+            && self.autonomous_kind.is_none()
+            && !graphs.is_some_and(|g| sentry::is_sentry(g, self.definition))
+    }
+
     pub(in crate::game_combat) fn pet_owner(&self) -> Option<u32> {
         self.owner_component
             .then_some(self.authored_owner.unwrap_or(self.owner))

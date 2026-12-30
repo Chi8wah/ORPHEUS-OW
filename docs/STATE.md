@@ -1,5 +1,9 @@
 # Verification & Parity State (`rust`)
 
+### Headless hero regressions on macOS (2026-12-30)
+
+The changes based on `fe9a953c` passed [86 simulation tests and 9 offline checks for ten heroes](HERO_HEADLESS_TESTS.md) on `aarch64-apple-darwin`. These scenarios use synthetic room inputs and shared simulation systems. The prepared `104319` runtime, CASC install and original client were unavailable for this run. The new `live_suite_hero_rounds` is pending Windows L3 verification before a PR. The open cases below are unchanged.
+
 ### Latest T4 Live Acceptance & Pre-Merge State (`feat/conformance-summons-forms-amps`, 2026-12-29)
 
 Verified locally on build `104319` (`runtime-104319-fresh`, `Overwatch.exe` `TimeDateStamp=0x63090299`, `SizeOfImage=0x03799000`):

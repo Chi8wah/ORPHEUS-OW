@@ -1,5 +1,7 @@
 # Restoration Roadmap (`rust`)
 
+- Run `cargo xtask test t4 live_suite_hero_rounds` on Windows for the [ten hero scenarios](HERO_HEADLESS_TESTS.md) with the prepared `104319` bodies before opening a PR. Check script selection, motion and recipient state first, then verify deployment, targeting and presentation with the original client. Keep the headless and client results separate.
+
 - Verify authored overtime chase lifetimes across re-entry and late joins before retiring the compatibility clock.
 
 - Verify the native random index and sampling algorithm before switching live stage rotation. Verify tag selection and sphere creation from a running mode graph, then check body scripts, field contact and goal delivery.
