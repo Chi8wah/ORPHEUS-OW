@@ -25,6 +25,7 @@ mod queue_handlers;
 mod router;
 mod social;
 mod social_handlers;
+mod workshop_scripts;
 
 use custom_rooms::{CustomRooms, RoomEvent, RoomPeer};
 use orpheus_lobby::published_events::PublishedEvents;
@@ -250,6 +251,7 @@ impl Server {
             assets.enable_contact_trace();
         }
         let maps = MapCatalog::load(data.join("game_maps_174.json"))?;
+        let workshop_names = Arc::new(workshop_scripts::load_names(&data)?);
         let practice_map = maps.practice_launch_map();
         let scene = assets.prepare(practice_map)?;
         if !scene.movement_ready() {
@@ -344,9 +346,7 @@ impl Server {
             })
             .transpose()?;
         if let Some(path) = &config.workshop_script {
-            let source = fs::read_to_string(path)?;
-            let program = orpheus_workshop::parse_workshop(&source)
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+            let program = workshop_scripts::read_script(path, &workshop_names)?;
             orpheus_core::log_info!(
                 "workshop",
                 "loaded {} ({} rules)",
@@ -446,7 +446,10 @@ impl Server {
             if config.debug_control {
                 let control_worker = Arc::clone(&game);
                 let console_game = Arc::clone(&game);
-                let console_workshop = config.workshop_script.clone();
+                let console_workshop = config
+                    .workshop_script
+                    .clone()
+                    .map(|path| (path, Arc::clone(&workshop_names)));
                 #[cfg(feature = "lua-mods")]
                 let console_mods = mod_host.clone();
                 let control: ControlHandler =
@@ -497,6 +500,7 @@ impl Server {
             extra_skins,
             assets,
             maps,
+            workshop_names,
             first_scene: Mutex::new(Some(scene)),
             accounts,
             local,
@@ -741,6 +745,7 @@ struct Lobby {
     extra_skins: Vec<u64>,
     assets: SceneAssets,
     maps: MapCatalog,
+    workshop_names: Arc<orpheus_workshop::ScriptNames>,
     first_scene: Mutex<Option<PreparedScene>>,
     accounts: Arc<Accounts>,
     local: Arc<Account>,

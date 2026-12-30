@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    fs, io,
+    io,
     net::Ipv4Addr,
     path::Path,
     sync::{
@@ -13,7 +13,7 @@ use std::{
 
 use orpheus_workshop::WorkshopProgram;
 
-use super::{Lobby, match_id};
+use super::{Lobby, match_id, workshop_scripts::read_script};
 use crate::{
     game_content::GameMap,
     game_service::{GameService, MatchPlayer},
@@ -582,9 +582,7 @@ fn workshop_mode(code: &str, lobby: &Lobby) -> io::Result<(WorkshopProgram, Game
             format!("no {}", script.display()),
         ));
     }
-    let source = fs::read_to_string(script)?;
-    let program = orpheus_workshop::parse_workshop(&source)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let program = read_script(&script, &lobby.workshop_names)?;
     // A script cannot name its own map yet.
     let map = lobby
         .maps

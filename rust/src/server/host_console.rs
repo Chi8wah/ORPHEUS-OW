@@ -2,21 +2,22 @@
 //! backed by `Lobby` and `GameService`.
 
 use std::{
-    fs, io,
+    io,
     path::PathBuf,
     sync::{Arc, OnceLock},
 };
 
 use orpheus_lobby::{lobby_chat, match_handoff::general_channel};
 use orpheus_wire::jam_codec::Fields;
+use orpheus_workshop::ScriptNames;
 
-use super::Lobby;
+use super::{Lobby, workshop_scripts::read_script};
 use crate::debug_http::{HostConsoleAction, HostConsoleHandler, HostConsoleReply};
 
 pub(super) fn build_handler(
     lobby_cell: Arc<OnceLock<Arc<Lobby>>>,
     console_game: Arc<crate::game_service::GameService>,
-    console_workshop: Option<PathBuf>,
+    console_workshop: Option<(PathBuf, Arc<ScriptNames>)>,
     #[cfg(feature = "lua-mods")] console_mods: Option<
         Arc<std::sync::Mutex<crate::mod_script::ModHost>>,
     >,
@@ -43,16 +44,14 @@ pub(super) fn build_handler(
 
 fn reload_mods(
     console_game: &crate::game_service::GameService,
-    console_workshop: Option<&PathBuf>,
+    console_workshop: Option<&(PathBuf, Arc<ScriptNames>)>,
     #[cfg(feature = "lua-mods")] console_mods: Option<
         &Arc<std::sync::Mutex<crate::mod_script::ModHost>>,
     >,
 ) -> io::Result<HostConsoleReply> {
     let mut parts = Vec::new();
-    if let Some(path) = console_workshop {
-        let source = fs::read_to_string(path)?;
-        let program = orpheus_workshop::parse_workshop(&source)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    if let Some((path, names)) = console_workshop {
+        let program = read_script(path, names)?;
         if let Some(summary) = program.unknown_summary_line() {
             orpheus_core::log_warn!("workshop", "{summary}");
         }

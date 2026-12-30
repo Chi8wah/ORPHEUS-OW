@@ -40,6 +40,7 @@ pub mod spawners;
 pub mod state;
 pub mod status_scripts;
 pub mod voice;
+pub mod workshop_names;
 
 use std::{
     fmt, fs, io,
@@ -183,6 +184,11 @@ pub const DERIVATIONS: &[Derivation] = &[
         name: "modes",
         deps: &[],
         derive: modes::derive,
+    },
+    Derivation {
+        name: "workshop_names",
+        deps: &[],
+        derive: workshop_names::derive,
     },
     Derivation {
         name: "voice",

@@ -14,6 +14,7 @@ mod hud;
 mod marks;
 mod math;
 mod missing_values;
+mod names;
 pub mod parser;
 mod parser_actions;
 mod rebind;
@@ -35,6 +36,8 @@ mod marks_tests;
 #[cfg(test)]
 mod missing_tests;
 #[cfg(test)]
+mod names_tests;
+#[cfg(test)]
 mod subroutine_tests;
 #[cfg(test)]
 mod task_regression_tests;
@@ -51,6 +54,7 @@ pub use ast::{
 };
 pub use hud::WorkshopHudView;
 pub use marks::{WorkshopEyeView, WorkshopMarkView, WorkshopOverlay};
+pub use names::{ScriptName, ScriptNameUse, ScriptNames};
 pub use parser::{WorkshopParseError, parse_workshop};
 pub use vm::{
     WorkshopEffect, WorkshopEvent, WorkshopGround, WorkshopHudText, WorkshopPlayerState,

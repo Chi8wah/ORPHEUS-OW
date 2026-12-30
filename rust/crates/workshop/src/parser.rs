@@ -214,7 +214,7 @@ impl<'a> Parser<'a> {
         let start = self.pos;
         let mut end = start;
         for ch in self.rest().chars() {
-            if ch.is_ascii_alphanumeric() || ch == '_' {
+            if ch.is_alphanumeric() || ch == '_' {
                 end += ch.len_utf8();
             } else {
                 break;
@@ -767,7 +767,7 @@ impl<'a> Parser<'a> {
                     .chars()
                     .next()
                     .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
-            if !next_ch.is_ascii_alphabetic() && !allow_slot_digit {
+            if !next_ch.is_alphabetic() && !allow_slot_digit {
                 self.pos = saved;
                 break;
             }
@@ -1098,7 +1098,7 @@ fn skip_comment(src: &str, start: usize, end: usize) -> usize {
         return start;
     }
     match parser.peek_char() {
-        Some(next) if next.is_ascii_alphabetic() => parser.pos,
+        Some(next) if next.is_alphabetic() => parser.pos,
         _ => start,
     }
 }

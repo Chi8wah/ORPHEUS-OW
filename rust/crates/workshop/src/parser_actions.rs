@@ -706,9 +706,7 @@ pub(crate) fn parse_action_stmt(
             let to_player = it
                 .next()
                 .is_some_and(|e| expr_as_label(&e).eq_ignore_ascii_case("to player"));
-            let reevaluate = it
-                .next()
-                .is_none_or(|e| !expr_as_label(&e).eq_ignore_ascii_case("none"));
+            let reevaluate = it.next().is_none_or(|e| !is_none_label(&e));
             Ok(WorkshopAction::StartFacing {
                 target,
                 direction,
@@ -756,9 +754,7 @@ pub(crate) fn parse_action_stmt(
             let add_to_existing = it
                 .next()
                 .is_some_and(|e| expr_as_label(&e).to_ascii_lowercase().contains("add"));
-            let reevaluate = it
-                .next()
-                .is_none_or(|e| !expr_as_label(&e).eq_ignore_ascii_case("none"));
+            let reevaluate = it.next().is_none_or(|e| !is_none_label(&e));
             Ok(WorkshopAction::StartThrottleInDirection {
                 target,
                 direction,
@@ -1138,4 +1134,9 @@ fn parse_modify_op(
             format!("unsupported modify operation '{other}'"),
         )),
     }
+}
+
+/// `None` as a reevaluation choice. Some languages write it and `Null` with one word.
+fn is_none_label(expr: &WorkshopExpr) -> bool {
+    matches!(expr, WorkshopExpr::Null) || expr_as_label(expr).eq_ignore_ascii_case("none")
 }
