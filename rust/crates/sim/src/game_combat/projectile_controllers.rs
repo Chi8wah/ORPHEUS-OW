@@ -278,6 +278,15 @@ impl RoomSimulation {
         else {
             return;
         };
+        // Leave the flight on the normal launch/retirement path. Its
+        // landing script must start at contact, not on the moving actor.
+        if let (Some(spawn), Some((graphs, _))) =
+            (launch.impact_spawn, &self.config().script_graphs)
+        {
+            if spawn.arms_on_impact(graphs, definition) {
+                return;
+            }
+        }
         let Some(state) = self.player_body(owner) else {
             return;
         };

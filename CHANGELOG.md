@@ -6,6 +6,8 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ### Headless hero regressions and portable checks (2026-12-30)
 
+- Rebuild the runtime to pick up crouch hurt volumes aligned to the mover’s feet when a grounded standing rig loses all ground contact in its crouch clip. The adjustment preserves the relative positions and radii of the capsules. Original-client alignment remains unverified.
+- Keep a delayed proximity projectile's arming timer on the landed body. Allow nested static-map explosions with matching child links so the Amplification Matrix status script can complete on maps without dynamic rigid bodies.
 - Added [86 synthetic regressions for ten heroes](docs/HERO_HEADLESS_TESTS.md) covering movement, weapon fire, deployables, status effects and damage settlement. Added nine offline checks for the new live suite. Original-client acceptance remains pending.
 - Deliver settled damage to passive listeners once, independently of ultimate charge scaling. Respect opposing barriers and solid walls in radial health queries and autonomous targeting. Resolve the nearest weapon contact across airborne and landed explosives before retiring a flight.
 - Keep allied teleporter pairs separate by owner. Prevent sentries from pairing, retiring together or detonating on owner fire.

@@ -2,7 +2,9 @@
 
 ### Headless hero regressions on macOS (2026-12-30)
 
-The changes based on `fe9a953c` passed [86 simulation tests and 9 offline checks for ten heroes](HERO_HEADLESS_TESTS.md) on `aarch64-apple-darwin`. These scenarios use synthetic room inputs and shared simulation systems. The prepared `104319` runtime, CASC install and original client were unavailable for this run. The new `live_suite_hero_rounds` is pending Windows L3 verification before a PR. The open cases below are unchanged.
+The [ten hero scenarios](HERO_HEADLESS_TESTS.md) passed 86 synthetic simulation tests and 9 offline checks on `aarch64-apple-darwin`. A subsequent working tree based on `26840096` passed all 408 tagged T3a checks in each rebuilt `104319` pack (zhCN and enUS) and 14 T3b checks with zhCN (6 asset integration tests and 8 additional tagged tests). The owner received all 15 mine arming records, with the first arriving 94 ticks after the first landing. The Matrix burst and post-Charge ability checks also passed.
+
+Rebuild the runtime before testing crouch profiles. Hitscan adds capsule coordinates to the mover’s feet. If the standing body touches the floor but the whole crouch body floats above it, extraction translates the rig down by the measured gap. This local calibration leaves the standing pose and capsule dimensions unchanged. The 32-hero test found 21 head profiles more than 5 cm lower when crouched. Client hit registration, effects and `live_suite_hero_rounds` still need L3 verification.
 
 ### Latest T4 Live Acceptance & Pre-Merge State (`feat/conformance-summons-forms-amps`, 2026-12-29)
 
