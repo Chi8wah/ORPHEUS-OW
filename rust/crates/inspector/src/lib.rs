@@ -49,6 +49,8 @@ pub type ActorsHandler = Box<dyn Fn() -> io::Result<Vec<u8>> + Send + Sync>;
 pub type DumpReproHandler = Box<dyn Fn(Option<&str>) -> io::Result<Vec<u8>> + Send + Sync>;
 pub type ControlHandler =
     Box<dyn Fn([u64; 2], RoomControlCommand) -> io::Result<RoomControlStatus> + Send + Sync>;
+/// Supplies a compact Workshop HUD response without building inspector state.
+pub type WorkshopHudHandler = Box<dyn Fn() -> io::Result<Vec<u8>> + Send + Sync>;
 
 #[derive(Default)]
 pub struct InspectorOptions {
@@ -57,6 +59,7 @@ pub struct InspectorOptions {
     pub event_publication: Option<EventPublicationHandler>,
     pub dump_repro: Option<DumpReproHandler>,
     pub actors: Option<ActorsHandler>,
+    pub workshop_hud: Option<WorkshopHudHandler>,
 }
 
 pub struct DebugHttp {
@@ -154,6 +157,7 @@ impl DebugHttp {
             event_publication: options.event_publication,
             dump_repro: options.dump_repro,
             actors: options.actors,
+            workshop_hud: options.workshop_hud,
         });
         let (stop, shutdown) = mpsc::channel();
         let worker = thread::Builder::new()
@@ -200,6 +204,7 @@ struct Endpoint {
     event_publication: Option<EventPublicationHandler>,
     dump_repro: Option<DumpReproHandler>,
     actors: Option<ActorsHandler>,
+    workshop_hud: Option<WorkshopHudHandler>,
 }
 
 struct ParsedHeaders {
@@ -441,6 +446,18 @@ fn serve_single_request(
                     };
                     let Ok(body) = dump_repro(None) else {
                         return error_response(socket, "503 Service Unavailable");
+                    };
+                    respond(socket, "200 OK", "application/json", &body)
+                }
+                ("/workshop/hud", None) => {
+                    let body = match &endpoint.workshop_hud {
+                        Some(handler) => match handler() {
+                            Ok(body) => body,
+                            Err(_) => {
+                                return error_response(socket, "503 Service Unavailable");
+                            }
+                        },
+                        None => br#"{"room":"","texts":[]}"#.to_vec(),
                     };
                     respond(socket, "200 OK", "application/json", &body)
                 }

@@ -39,6 +39,68 @@ fn write_observer_delta_header(
     Ok(())
 }
 
+/// One change to a presenter instance that only this server writes.
+pub(crate) enum PresenterChange<'a> {
+    /// A new root instance and its running remote states, by slot.
+    Mount(&'a Graph, &'a Variables, BTreeMap<usize, BitWriter>),
+    Update(&'a Graph, &'a Variables),
+    Remove,
+}
+
+/// Observer delta over several presenter instances of one entity.
+pub(crate) fn presenter_delta(
+    entity_variables: &Variables,
+    changes: &BTreeMap<u16, PresenterChange<'_>>,
+) -> Result<BitWriter, WireError> {
+    let mut out = BitWriter::new();
+    out.bits(0, 2)?; // H=0, observer delta
+    let mut last = 0;
+    for (&id, change) in changes {
+        if id == 0 {
+            return Err(WireError::InstanceId);
+        }
+        out.w_u16(id - last);
+        last = id;
+        out.bit(matches!(change, PresenterChange::Remove));
+        match change {
+            PresenterChange::Mount(graph, ..) => {
+                out.bit(true); // descriptor
+                let index =
+                    u16::try_from(graph.index).map_err(|_| WireError::GraphIndex(graph.index))?;
+                script_wire::write_descriptor(&mut out, index, None)?;
+            }
+            PresenterChange::Update(..) => out.bit(false),
+            PresenterChange::Remove => {}
+        }
+    }
+    out.w_u16(0);
+    script_wire::variable_list(&mut out, entity_variables, ValueEncoding::Compact)?;
+    let none = BTreeMap::new();
+    for (&id, change) in changes {
+        let (graph, variables, states) = match change {
+            PresenterChange::Mount(graph, variables, states) => (*graph, *variables, states),
+            PresenterChange::Update(graph, variables) => (*graph, *variables, &none),
+            PresenterChange::Remove => continue,
+        };
+        let variables = ProjectedVariables {
+            values: variables.clone(),
+            ..Default::default()
+        };
+        write_delta_variables(&mut out, id, graph, &variables)?;
+        write_mask(
+            &mut out,
+            graph.remote_nodes.len(),
+            &states.keys().copied().collect(),
+        );
+        for payload in states.values() {
+            out.bit(true); // active
+            out.append(payload);
+        }
+    }
+    out.bits(0, 2)?; // no actions, no local predictions
+    Ok(out)
+}
+
 pub fn encounter_countdown_delta(
     graph: &Graph,
     codecs: &CodecTable,
@@ -665,14 +727,28 @@ impl<'a> SnapshotEncoder<'a> {
                 if introduced {
                     delta.keys.insert(ChangeKey::VolleyIntroduction(id, raw));
                 }
-                if let Some((variable, ammo)) = volley.ammo.filter(|_| {
-                    now.active && (introduced || !was.is_some_and(|state| state.active))
-                }) {
-                    let owner = match variable.scope {
-                        Scope::Entity => 0,
-                        Scope::Instance => id,
+                let was_active = was.is_some_and(|state| state.active);
+                if let Some((variable, ammo)) = volley.ammo {
+                    let (owner, variables) = match variable.scope {
+                        Scope::Entity => (0, &current.variables),
+                        Scope::Instance => (id, &next.variables),
                     };
-                    delta.ammo_seeds.insert((owner, variable.id), ammo);
+                    if now.active && (introduced || !was_active) {
+                        delta.ammo_seeds.insert((owner, variable.id), ammo);
+                    } else if !now.active && (introduced || was_active) {
+                        // The client counted this volley down by itself, so it needs the
+                        // final count even when that equals the count before the volley.
+                        if let Some(Value::Integer(left)) = variables
+                            .values
+                            .get(&variable.id)
+                            .filter(|_| !variables.bindings.contains_key(&variable.id))
+                        {
+                            delta
+                                .ammo_seeds
+                                .entry((owner, variable.id))
+                                .or_insert(*left);
+                        }
+                    }
                 }
             }
             if descriptor || !variables.values.is_empty() || !states.is_empty() {

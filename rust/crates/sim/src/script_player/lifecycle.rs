@@ -578,6 +578,18 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         )
     }
 
+    fn weapon_clip(&self) -> Option<[i64; 2]> {
+        self.clip()
+    }
+
+    fn set_weapon_clip(&mut self, ammo: i64) -> Result<(), InitFault> {
+        self.set_clip_rounds(ammo)
+    }
+
+    fn set_weapon_clip_size(&mut self, size: i64) -> Result<(), InitFault> {
+        self.set_clip_size(size)
+    }
+
     fn set_wheel_cosmetics(&mut self, cosmetics: crate::match_scene::WheelCosmetics) {
         self.owner_input_mut().wheel_cosmetics = cosmetics;
     }
@@ -910,6 +922,16 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 &mut self.ecs,
                 self.subject,
             ))
+            .map_err(unsupported)
+    }
+
+    fn set_ability_cooldown(&mut self, button_mask: u32, seconds: f64) -> io::Result<usize> {
+        self.component
+            .set_ability_cooldown(
+                button_mask,
+                seconds,
+                &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
+            )
             .map_err(unsupported)
     }
 

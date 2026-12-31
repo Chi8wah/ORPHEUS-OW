@@ -847,3 +847,25 @@ fn concurrent_live_rooms_execute_on_distinct_persistent_os_threads() {
     ping(&mut client_b, &schemas, 602);
     service.stop().unwrap();
 }
+
+#[cfg(feature = "inspector")]
+#[test]
+fn the_workshop_hud_answers_while_no_room_has_a_world() {
+    let schemas = Arc::new(fixture());
+    let service = GameService::bind(local(), Arc::clone(&schemas)).unwrap();
+    let room = |service: &GameService| {
+        let body = service.workshop_hud().unwrap();
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["room"].clone()
+    };
+    assert_eq!(room(&service), "");
+
+    let id = [0x71, 0x72];
+    let ticket = service
+        .open_match(id, GameMap::practice_range(), roster(1))
+        .unwrap()
+        .pop()
+        .unwrap();
+    let _client = join(&service, &ticket, &schemas);
+    // The synthetic room is open but has no world, so it lets the request go unanswered.
+    assert_eq!(room(&service), "");
+}

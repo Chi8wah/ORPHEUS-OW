@@ -171,18 +171,9 @@ impl Install {
         if guid == 0 || guid_type(guid) != STRING {
             return None;
         }
-        let table = self.strings.get_or_init(|| {
-            let guids = self.game.guids(STRING);
-            self.game
-                .read_all(&guids)
-                .into_iter()
-                .filter_map(|(id, bytes)| {
-                    let bytes = bytes.ok()?;
-                    let text = String::from_utf8_lossy(bytes.get(2..)?);
-                    Some((id, text.trim_end_matches('\0').to_owned()))
-                })
-                .collect()
-        });
+        let table = self
+            .strings
+            .get_or_init(|| read_strings(&self.game, &self.game.guids(STRING)));
         table.get(&guid).cloned()
     }
 
@@ -200,16 +191,7 @@ impl Install {
             else {
                 return HashMap::new();
             };
-            let guids = en_game.guids(STRING);
-            en_game
-                .read_all(&guids)
-                .into_iter()
-                .filter_map(|(id, bytes)| {
-                    let bytes = bytes.ok()?;
-                    let text = String::from_utf8_lossy(bytes.get(2..)?);
-                    Some((id, text.trim_end_matches('\0').to_owned()))
-                })
-                .collect()
+            read_strings(&en_game, &en_game.guids(STRING))
         });
         table.get(&guid).cloned()
     }
@@ -223,6 +205,18 @@ impl Install {
         let desc = asset.instance(STU_DESCRIPTION)?;
         self.string(desc.guid("m_94672A2A"))
     }
+}
+
+/// The `0x07C` display strings among `guids`, in the language `game` was opened with.
+pub(crate) fn read_strings(game: &Game, guids: &[u64]) -> HashMap<u64, String> {
+    game.read_all(guids)
+        .into_iter()
+        .filter_map(|(id, bytes)| {
+            let bytes = bytes.ok()?;
+            let text = String::from_utf8_lossy(bytes.get(2..)?);
+            Some((id, text.trim_end_matches('\0').to_owned()))
+        })
+        .collect()
 }
 
 pub fn locate_client_program(install: &Path) -> PathBuf {

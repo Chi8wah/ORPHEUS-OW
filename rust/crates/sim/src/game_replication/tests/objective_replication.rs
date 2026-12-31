@@ -1187,3 +1187,145 @@ fn present_bot_controllers_sequences_creation_possession_and_respawn() {
     );
     assert!(Create::new(1, vec![]).components.is_empty());
 }
+
+#[test]
+fn present_bot_controllers_updates_hidden_practice_target_name_and_hero_on_swap() {
+    use crate::{
+        game_bots::{BOT_ENTITY, Bot},
+        game_pools::HealthPools,
+        map_environment::EnvironmentCatalog,
+        match_scene::bot_create,
+        scene_assets::PreparedScene,
+        world::{ComponentValue, Operation},
+    };
+    use serde_json::json;
+
+    let hero_a = 0x02e0_0000_0000_0003;
+    let body_a = 0x0400_0000_0000_0001;
+    let hero_b = 0x02e0_0000_0000_0007;
+    let body_b = 0x0400_0000_0000_0024;
+    let pools_a = HealthPools {
+        health: 150.0,
+        armour: 0.0,
+        shields: 0.0,
+    };
+    let pools_b = HealthPools {
+        health: 300.0,
+        armour: 200.0,
+        shields: 0.0,
+    };
+    let pos = [1.0, 0.0, 2.0];
+    let bot = Bot::practice_target(
+        BOT_ENTITY,
+        hero_a,
+        body_a,
+        "Tracer".into(),
+        pools_a.total(),
+        pos,
+        0.0,
+        Default::default(),
+        0,
+    );
+    let mut scene = PreparedScene::fixture_for_bots(vec![bot]);
+    let map = GameMap::practice_range();
+    let environment = EnvironmentCatalog::from_json(
+        &json!({
+            "version": 1,
+            "maps": {
+                format!("0x{:016X}", map.map_guid): {
+                    "lethal_volumes": [],
+                    "ultimate_station": {
+                        "mode": format!("0x{:016X}", map.mode_guid),
+                        "position": [0.0, 0.0, 0.0],
+                        "radius": 2.0,
+                        "height": 2.0
+                    }
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap()
+    .for_map(map.map_guid);
+    scene.simulation_mut().set_environment(environment);
+    scene.simulation_mut().set_practice_target_bot(
+        BOT_ENTITY,
+        pos,
+        0.0,
+        vec![
+            (hero_a, body_a, "Tracer".into(), pools_a),
+            (hero_b, body_b, "Reinhardt".into(), pools_b),
+        ],
+    );
+    scene.simulation_mut().seat_bots(&map, 1);
+    let seated = scene.simulation().seated_bots();
+    assert_eq!(seated.len(), 1);
+    assert!(seated[0].hidden);
+    let controller = seated[0].controller;
+
+    let mut world = WorldDelivery::new(OWNER);
+    world.started = Some(FIRST_TICK);
+    world.create_bot(bot_create(scene.bots().unwrap().next().unwrap(), None).unwrap());
+    world.present_bot_controllers(&scene).unwrap();
+    let initial: Vec<_> = world.ready().iter().map(|ready| ready.tracked()).collect();
+    assert_eq!(initial.len(), 2);
+    world.sent(&eligible(&world));
+    for record in initial {
+        world.acknowledge(outcome(record, true), Duration::ZERO);
+    }
+    world.present_bot_controllers(&scene).unwrap();
+    let first_possess: Vec<_> = world.ready().iter().map(|ready| ready.tracked()).collect();
+    assert_eq!(first_possess.len(), 1);
+    world.sent(&eligible(&world));
+    world.acknowledge(outcome(Arc::clone(&first_possess[0]), true), Duration::ZERO);
+
+    assert!(
+        scene
+            .simulation_mut()
+            .set_practice_target_hero(hero_b, FIRST_TICK + 10)
+    );
+    let retired = scene.simulation_mut().take_retired_enemies();
+    assert_eq!(retired, vec![BOT_ENTITY]);
+    let [created]: [EntityUpdate; 1] = scene
+        .simulation_mut()
+        .take_created()
+        .try_into()
+        .expect("swapped target create");
+    let new_body = created.entity;
+    world.retire_enemy(BOT_ENTITY);
+    world.create_bot(created);
+    let swap_records: Vec<_> = world.ready().iter().map(|ready| ready.tracked()).collect();
+    world.sent(&eligible(&world));
+    for record in swap_records {
+        world.acknowledge(outcome(record, true), Duration::ZERO);
+    }
+
+    world.present_bot_controllers(&scene).unwrap();
+    let repossess: Vec<_> = world.ready().iter().map(|ready| ready.tracked()).collect();
+    assert_eq!(repossess.len(), 1);
+    assert_eq!(repossess[0].update.entity, controller);
+    let Some(Operation::Update(components)) = &repossess[0].update.operation else {
+        panic!("expected hidden bot controller update after hero swap");
+    };
+    let identity = components
+        .iter()
+        .find(|component| component.index == 29)
+        .expect("comp 29 display name update");
+    assert_eq!(
+        identity.fields[1],
+        Some(ComponentValue::Text("Reinhardt".into()))
+    );
+    let possession = components
+        .iter()
+        .find(|component| component.index == 44)
+        .expect("comp 44 possession update");
+    assert_eq!(
+        possession.fields,
+        vec![Some(ComponentValue::Entity(new_body)); 3]
+    );
+    let hero = components
+        .iter()
+        .find(|component| component.index == 75)
+        .expect("comp 75 hero update");
+    assert_eq!(hero.fields[0], Some(ComponentValue::Id(hero_b)));
+}

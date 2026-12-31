@@ -221,6 +221,13 @@ impl RoomSimulation {
         killed: bool,
         damage: Option<HealthDamageEvidence<'_>>,
     ) {
+        if delta.is_finite() {
+            let critical = damage
+                .as_ref()
+                .and_then(|evidence| evidence.impact)
+                .is_some_and(|(impact, _)| impact.critical);
+            self.log_workshop_health_change(source, target, delta, killed, critical);
+        }
         let enabled = self.services().health_events.enabled;
         #[cfg(feature = "inspector")]
         if delta.is_finite() && delta < 0.0 && crate::owner_trace::playtest_enabled() {

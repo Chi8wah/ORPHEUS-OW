@@ -290,6 +290,7 @@ mod component_events;
 mod component_host;
 mod component_ops;
 mod physics_contact;
+mod workshop_ops;
 pub use physics_contact::PhysicsContact;
 mod knockback;
 mod machine;
@@ -877,6 +878,26 @@ impl Component {
             vm.set_base(key, value);
             vm.notify_value(key, &old, None)
         })
+    }
+
+    pub fn set_clip_ammo(
+        &mut self,
+        instance: u16,
+        variable: u32,
+        ammo: i64,
+        world: &mut impl World,
+    ) -> Result<(), InitFault> {
+        self.run(world, |vm| vm.set_clip_ammo(instance, variable, ammo))
+    }
+
+    pub fn entity_value(&self, variable: u32) -> Value {
+        self.machine.value(VarKey::Entity(variable), None)
+    }
+
+    /// The value scripts read now, including what an active state supplies.
+    pub fn instance_value(&self, instance: u16, variable: u32) -> Value {
+        self.machine
+            .value(VarKey::Instance(instance, variable), None)
     }
 
     #[doc(hidden)]

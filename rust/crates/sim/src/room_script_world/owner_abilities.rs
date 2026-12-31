@@ -973,9 +973,9 @@ impl RoomScriptWorld<'_> {
             return Some(resolved);
         }
         if matches!(relation, EntityRelation::OwningController)
-            && self
-                .spatial_frame()
-                .is_some_and(|frame| frame.is_unowned_body(entity) || frame.is_retired(entity))
+            && self.spatial_frame().is_some_and(|frame| {
+                !valid_entity(entity) || frame.is_unowned_body(entity) || frame.is_retired(entity)
+            })
         {
             return Some(0);
         }

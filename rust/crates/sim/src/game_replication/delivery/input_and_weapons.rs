@@ -399,6 +399,12 @@ impl WorldDelivery {
                 {
                     return Ok(());
                 }
+                if !scene
+                    .simulation()
+                    .workshop_allows_hero(self.owner, hero.guid)
+                {
+                    return Ok(());
+                }
                 self.assembly_selection_reset = false;
                 let assembling = scene.selected_phase() == Some(MatchPhase::Assemble);
                 if scene.holds_assembly_spawn(viewer.team) {
@@ -993,6 +999,9 @@ impl WorldDelivery {
                 }
                 InputWork::Leave => return Ok((budget - remaining + 1, true)),
             }
+        }
+        if scene.simulation_mut().take_workshop_hero_select(self.owner) && !self.select_open {
+            self.scripted_select = ScriptedSelect::RaisePicked;
         }
         Ok((budget - remaining, false))
     }

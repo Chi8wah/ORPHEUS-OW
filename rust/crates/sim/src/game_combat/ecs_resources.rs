@@ -102,6 +102,7 @@ pub(crate) struct RoomConfigResource {
     pub(crate) team_member_counts: Option<TeamMemberCounts>,
     pub(crate) free_for_all: bool,
     pub(crate) map_guid: Option<u64>,
+    pub(crate) map_name: String,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) disable_practice_spawn_heal: bool,
     pub(crate) combat_voice: Arc<CombatVoiceCatalog>,
@@ -130,6 +131,7 @@ impl Default for RoomConfigResource {
             team_member_counts: None,
             free_for_all: false,
             map_guid: None,
+            map_name: String::new(),
             #[cfg(any(test, feature = "test-support"))]
             disable_practice_spawn_heal: false,
             combat_voice: Arc::new(CombatVoiceCatalog::default()),

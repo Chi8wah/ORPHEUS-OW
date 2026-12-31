@@ -149,6 +149,10 @@ impl StockBotScript {
         self.ecs.resource_mut::<ScriptEnvResource>().anim_timing = Some(timing);
     }
 
+    pub(in super::super::super) fn set_controller(&mut self, controller: u32) {
+        self.subject_comp_mut().controller = controller;
+    }
+
     pub(in super::super::super) fn combat_modifiers(&self) -> (f64, f64, f64, f64, bool) {
         crate::room_script_world::components::aggregate_combat_modifiers(
             self.tags_mods().combat_mods.values(),
@@ -302,16 +306,26 @@ impl StockBotScript {
         } else {
             catalog.graphs.entity_body(bot.spawn.body)
         }?;
-        let mut roots = match script_init::body_roots(entity_body) {
+        let mut roots = match if bot.spawn.hero_body {
+            script_init::player_roots(entity_body, &catalog.graphs)
+        } else {
+            script_init::body_roots(entity_body)
+        } {
             Ok(roots) => roots,
             Err(_error) => {
                 return None;
             }
         };
-        // Passive targets need the shared body scripts, not an active player kit.
-        // Preserve the authored instance numbers for the observer stream.
+        // Passive hero targets keep shared base scripts plus weapon manager and
+        // weapon slots so the client mounts the hero's weapon model while
+        // preserving authored instance IDs on the observer stream.
         if bot.spawn.hero_body {
-            roots.retain(|root| catalog.graphs.is_shared_hero_base_graph(root.graph));
+            roots.retain(|root| {
+                catalog.graphs.is_shared_hero_base_graph(root.graph)
+                    || (!root.is_server_only()
+                        && (entity_body.manager == Some(root.graph)
+                            || entity_body.weapons.contains(&Some(root.graph))))
+            });
         }
         let common_body_graph = catalog.graphs.common_body_health_graph();
         let has_body_graph = common_body_graph.is_some_and(|body_graph| {
@@ -319,11 +333,15 @@ impl StockBotScript {
                 .iter()
                 .any(|root| !root.is_server_only() && root.graph == body_graph)
         });
-        let initial = Variables::from([
-            (OWNER_HEALTH, Value::Float(bot.spawn.health)),
-            (HUD_HEALTH, Value::Float(bot.spawn.health)),
-            (HUD_MAX_HEALTH, Value::Float(bot.spawn.health)),
-        ]);
+        let initial = if bot.spawn.hero_body {
+            script_init::player_entity_variables(entity_body, bot.spawn.health, bot.spawn.health)
+        } else {
+            Variables::from([
+                (OWNER_HEALTH, Value::Float(bot.spawn.health)),
+                (HUD_HEALTH, Value::Float(bot.spawn.health)),
+                (HUD_MAX_HEALTH, Value::Float(bot.spawn.health)),
+            ])
+        };
         let weapon_inputs = entity_body
             .ai_weapon_buttons
             .iter()
@@ -357,17 +375,27 @@ impl StockBotScript {
         let mut env = ScriptEnvResource::new(Arc::clone(&catalog.graphs), catalog.mode);
         env.anim_timing = catalog.anim_timing.clone();
         env.frame = tick;
+        if bot.spawn.hero_body {
+            // Hero weapon graphs count team members before the room's first
+            // roster arrives with the spatial frame.
+            env.team_member_counts = Some(TeamMemberCounts::from_teams(false, []));
+        }
         ecs.insert_resource(env);
         let subject = ecs
             .spawn((
                 ScriptSubjectComponent {
                     entity: bot.entity,
-                    controller: 0,
+                    controller: bot.controller().unwrap_or(0),
                     owner: 0,
                     hero: bot.spawn.hero,
                     body_definition: bot.spawn.body,
                     team: Some(bot.spawn.team),
-                    body_filter: 0,
+                    body_filter: if bot.spawn.hero_body {
+                        crate::match_scene::team_bit(bot.spawn.team)
+                            .map_or(0, |team| crate::match_scene::HERO_BIT | team)
+                    } else {
+                        0
+                    },
                     pool_types_known: true,
                     dead: bot.dead,
                     placement_graphs,
@@ -378,10 +406,24 @@ impl StockBotScript {
                 },
                 ScriptPoseComponent {
                     position: bot.position,
+                    eye_position: bot.spawn.hero_body.then(|| {
+                        [
+                            bot.position[0],
+                            bot.position[1] + super::super::eye_height(bot.spawn.hero, false),
+                            bot.position[2],
+                        ]
+                    }),
                     velocity: bot.velocity,
                     forward: forward_from_yaw(bot.yaw),
                     movement_sample: sample_bot_movement(bot, tick),
                     walk_speed: bot.walk_speed(),
+                    model_hardpoints: if bot.spawn.hero_body {
+                        entity_body
+                            .model_geometry(0)
+                            .or_else(|| (!entity_body.has_model_hardpoints()).then(Arc::default))
+                    } else {
+                        None
+                    },
                     ..Default::default()
                 },
                 ScriptVitalsComponent {
@@ -416,14 +458,14 @@ impl StockBotScript {
             .id();
         let component = {
             let mut host = RoomScriptWorld::new(&mut ecs, subject);
-            match Component::start_with_public_schema(
+            match Component::start_with_public_schema_policy(
                 Arc::clone(&catalog.graphs),
                 bot.entity,
                 initial,
                 roots,
                 tick,
                 &mut host,
-                MAX_INIT_WORK,
+                (MAX_INIT_WORK, !bot.spawn.hero_body),
             ) {
                 Ok(component) => component,
                 Err(_error) => {
@@ -643,6 +685,12 @@ impl StockBotScript {
             })
     }
 
+    pub(in super::super::super) fn set_team_member_counts(&mut self, counts: TeamMemberCounts) {
+        self.ecs
+            .resource_mut::<ScriptEnvResource>()
+            .team_member_counts = Some(counts);
+    }
+
     pub(in super::super::super) fn set_spatial_frame(&mut self, frame: Arc<RoomSpatialFrame>) {
         self.ecs.resource_mut::<ScriptEnvResource>().spatial_frame = Some(frame);
     }
@@ -772,11 +820,12 @@ impl StockBotScript {
     }
 
     pub(in super::super::super) fn advance(&mut self, tick: u32, bot: &Bot) {
+        let movement = bot.movement(tick);
         {
             let pose = self.pose_mut();
             pose.position = bot.position;
             pose.velocity = bot.velocity;
-            pose.forward = forward_from_yaw(bot.yaw);
+            pose.forward = crate::game_hitscan::direction_for_angles(movement.yaw, movement.pitch);
             pose.movement_sample = sample_bot_movement(bot, tick);
         }
         self.ecs.resource_mut::<ScriptEnvResource>().frame = tick;
@@ -785,8 +834,10 @@ impl StockBotScript {
         }
         self.frame = tick;
         let has_placement = !self.subject_comp().placement_graphs.is_empty();
-        let result = if has_placement && !bot.dead {
-            let buttons = if bot.is_stunned(tick) {
+        let workshop_buttons = bot.workshop_command_buttons(tick);
+        let drive_command = has_placement || workshop_buttons != 0 || bot.has_workshop_control();
+        let result = if drive_command && !bot.dead {
+            let ai_buttons = if !has_placement || bot.is_stunned(tick) {
                 0
             } else {
                 self.component
@@ -794,9 +845,17 @@ impl StockBotScript {
                     .filter_map(|slot| self.weapon_inputs.get(&slot))
                     .fold(0, |buttons, mask| buttons | mask)
             };
+            let buttons = if bot.is_stunned(tick) {
+                0
+            } else {
+                (ai_buttons & !bot.workshop_disallowed_buttons()) | workshop_buttons
+            };
             let command = Command {
                 frame: tick,
-                yaw: bot.yaw.round_ties_even() as i32,
+                yaw: movement.yaw,
+                pitch: movement.pitch,
+                right: movement.throttles[0],
+                forward: movement.throttles[1],
                 buttons,
                 ..Command::default()
             };
@@ -814,6 +873,30 @@ impl StockBotScript {
         self.check_projection(result);
     }
 
+    pub(in super::super::super) fn set_ability_cooldown(
+        &mut self,
+        button_mask: u32,
+        seconds: f64,
+    ) -> usize {
+        if self.faulted || self.subject_comp().dead {
+            return 0;
+        }
+        let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
+        let result = self
+            .component
+            .set_ability_cooldown(button_mask, seconds, &mut host);
+        match result {
+            Ok(updated) => {
+                self.drain_self_play_scripts();
+                updated
+            }
+            Err(error) => {
+                self.check_projection(Err(error));
+                0
+            }
+        }
+    }
+
     pub(in super::super::super) fn take_projectiles(
         &mut self,
         tick: u32,
@@ -824,7 +907,8 @@ impl StockBotScript {
             return Vec::new();
         }
         let [x, y, z] = bot.position;
-        let origin = [x, y + super::super::eye_height(bot.spawn.hero, false), z];
+        let crouched = bot.movement(tick).flags & crate::mover_posture::CROUCHED != 0;
+        let origin = [x, y + super::super::eye_height(bot.spawn.hero, crouched), z];
         let forward = self.pose().forward;
         let mut projectiles = Vec::new();
         let mut projected = None;
@@ -901,7 +985,17 @@ impl StockBotScript {
         }
     }
 
-    pub(super) fn stop_script(&mut self, _reason: impl std::fmt::Display) {
+    pub(super) fn stop_script(&mut self, reason: impl std::fmt::Display) {
+        if !self.faulted {
+            let subject = self.subject_comp();
+            orpheus_core::log_warn!(
+                "statescript",
+                "bot {:08X} (hero {:016X}) stopped at frame {}: {reason}",
+                subject.entity,
+                subject.hero,
+                self.frame
+            );
+        }
         self.faulted = true;
     }
 

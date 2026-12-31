@@ -97,12 +97,11 @@ fn interact_requires_a_nearby_allied_pair_and_relocates_on_the_next_pose() {
         .player_body_mut(s.id)
         .unwrap()
         .pending_pressed_buttons = crate::room_primitives::INTERACT_BUTTON_BIT;
+    let movers = crate::mover_settings::MoverCatalog::with_entries([(2, MoverSettings::default())]);
+    let ground = fixture_ground();
+    let queries = BotQueries::new(false, &movers, &ground, None);
     s.room
-        .step_interactive_props_and_pvp(
-            s.start,
-            Duration::ZERO,
-            &crate::collision_index::TriangleIndex::new([]).unwrap(),
-        )
+        .step_interactive_props_and_pvp(s.start, Duration::ZERO, &queries)
         .unwrap();
     let (pos, _) = s.motion(1, 0);
     assert!((pos[2] - 18.).abs() < 0.01, "{pos:?}");

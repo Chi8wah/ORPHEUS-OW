@@ -331,7 +331,7 @@ pub(crate) use assembly_picker::AssemblyPicker;
 mod encounter;
 mod placed_voice;
 mod prepared;
-mod queries;
+pub(crate) mod queries;
 #[cfg(test)]
 mod tests;
 
@@ -883,7 +883,7 @@ impl SceneAssets {
         simulation.enable_received_damage_feedback();
         simulation.enable_authored_hit_feedback(1.0);
         simulation.enable_authored_elimination_feedback();
-        simulation.set_map_guid(map.map_guid);
+        simulation.set_map(map.map_guid, &map.name);
         let environment = self.environment.for_map(map.map_guid);
         let mut environment = environment;
         environment.ultimate_station = environment
@@ -1008,9 +1008,9 @@ impl SceneAssets {
                 Arc::clone(codecs),
                 map.mode_guid,
             );
-            if let Some(timing) = self.anim_timing.as_ref() {
-                simulation.set_stock_bot_anim_timing(Arc::clone(timing));
-            }
+        }
+        if let Some(timing) = self.anim_timing.as_ref() {
+            simulation.set_stock_bot_anim_timing(Arc::clone(timing));
         }
         if let Some(gate) = junkenstein_gate {
             simulation

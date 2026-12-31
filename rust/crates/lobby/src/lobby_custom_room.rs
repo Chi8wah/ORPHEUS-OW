@@ -53,7 +53,14 @@ pub const LAST_SETTINGS_PART: u32 = 24013;
 pub const MOVE_PLAYER: u32 = 24017;
 pub const ROOM_ACTION: u32 = 24018;
 pub const RENAME: u32 = 24019;
+pub const WORKSHOP_CODES: u32 = 0x1ca9_b786;
+pub const IMPORT_CODE: u32 = 40809;
+const MAX_CODE_LENGTH: usize = 8;
+const MODE_IDENTITY: u32 = 0x128;
+const MODE_NAME: u32 = 0x48;
+const MODE_DESCRIPTION: u32 = 0x218;
 const SETTINGS_UPDATED_NOTICE: u64 = 0x0de0_0000_0000_0e3c;
+const IMPORT_FAILED_NOTICE: u64 = 0x0de0_0000_0000_bb7d;
 const MAX_SETTINGS_PARTS: usize = 1024;
 const CONTINUATION: [u32; 5] = [0x1b8, 0x1b0, 0xa0, 0x1d1, 0x191];
 
@@ -70,6 +77,22 @@ pub fn create_name((crc, id, fields): &LobbyMessage) -> Option<Option<&str>> {
         Some(Text(name)) if !name.is_empty() => Some(name),
         _ => None,
     })
+}
+
+pub fn is_import((crc, id, _): &LobbyMessage) -> bool {
+    (*crc, *id) == (WORKSHOP_CODES, IMPORT_CODE)
+}
+
+/// The share code typed into Settings > Import Code, in the form its script file is named.
+/// Letters and digits only, so a code can never name a file outside the script folder.
+pub fn import_code((_, _, fields): &LobbyMessage) -> Option<String> {
+    let Some(Text(code)) = fields.get(&0x78) else {
+        return None;
+    };
+    let code = code.trim();
+    ((1..=MAX_CODE_LENGTH).contains(&code.len())
+        && code.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+    .then(|| code.to_ascii_uppercase())
 }
 
 pub fn is_edit((crc, id, _): &LobbyMessage) -> bool {
@@ -114,6 +137,11 @@ pub fn browser_filter(fields: &Fields) -> (u64, Vec<String>) {
         })
         .collect();
     (number(filter.get(&0x6e)), names)
+}
+
+/// The game's own "Error importing Game Settings Code."
+pub fn import_failed() -> LobbyMessage {
+    room_notice(IMPORT_FAILED_NOTICE)
 }
 
 fn room_notice(text: u64) -> LobbyMessage {
@@ -179,13 +207,7 @@ impl Default for RoomSettings {
                 ),
             ]),
             workshop: Fields::new(),
-            parts: vec![(
-                MAP_SETTINGS,
-                Fields::from([(
-                    0x78,
-                    Struct(Fields::from([(0, Struct(mode)), (0x138, U(KING_ROW))])),
-                )]),
-            )],
+            parts: vec![map_row(mode, KING_ROW)],
         }
     }
 }
@@ -646,6 +668,35 @@ impl CustomRoom {
         (MATCH_LOBBY, 53002, Fields::from([(0x78, Array(members))]))
     }
 
+    /// Replace the room's modes and maps with the one an imported Workshop mode plays on.
+    /// Lobby options such as privacy and spectator seats stay as the host set them.
+    /// `name` and `description` fill the boxes at the top of the settings summary.
+    pub fn import_mode(
+        &mut self,
+        map: u64,
+        mode: u64,
+        name: &str,
+        description: &str,
+    ) -> Vec<LobbyMessage> {
+        let rules = mode_rules(0, mode, Vec::new());
+        self.settings
+            .options
+            .insert(0x18, Array(vec![Struct(rules.clone())]));
+        self.settings.options.remove(&0);
+        self.settings.options.insert(
+            MODE_IDENTITY,
+            Struct(Fields::from([(MODE_NAME, Text(name.into()))])),
+        );
+        self.settings
+            .options
+            .insert(MODE_DESCRIPTION, Text(description.into()));
+        self.settings.parts = vec![map_row(rules, map)];
+        self.pending = None;
+        self.revision = self.revision.wrapping_add(1);
+        self.fit_seats();
+        self.messages()
+    }
+
     pub fn edit(&mut self, (_, id, fields): &LobbyMessage, in_match: bool) -> Vec<LobbyMessage> {
         match *id {
             RENAME => self.rename(fields).into_iter().collect(),
@@ -822,15 +873,24 @@ pub fn match_team(team: u8) -> u8 {
 }
 
 fn hybrid_rules() -> Fields {
-    let teams = [0, 1].map(|team| Struct(Fields::from([(0x60, U(team)), (0x61, U(TEAM_SIZE))])));
     let start = Struct(Fields::from([(0, U(9552)), (4, U(9624)), (6, U(3))]));
+    mode_rules(HYBRID_PRESET, HYBRID, vec![start])
+}
+
+fn mode_rules(preset: u64, mode: u64, values: Vec<Value>) -> Fields {
+    let teams = [0, 1].map(|team| Struct(Fields::from([(0x60, U(team)), (0x61, U(TEAM_SIZE))])));
     Fields::from([
-        (0xa8, U(HYBRID_PRESET)),
-        (0xb0, U(HYBRID)),
+        (0xa8, U(preset)),
+        (0xb0, U(mode)),
         (0xc0, Array(teams.into())),
-        (0xd8, Array(vec![start])),
+        (0xd8, Array(values)),
         (0x108, U(1)),
     ])
+}
+
+fn map_row(rules: Fields, map: u64) -> (u32, Fields) {
+    let row = Fields::from([(0, Struct(rules)), (0x138, U(map))]);
+    (MAP_SETTINGS, Fields::from([(0x78, Struct(row))]))
 }
 
 #[cfg(test)]
@@ -955,6 +1015,41 @@ mod tests {
             (team, room.choose_slot(target, team, slot).unwrap());
         assert_eq!(positions(&room), contract.same_team_positions);
         assert_eq!(room.choose_slot(target, team, None), Some(1));
+    }
+
+    #[test]
+    fn an_imported_code_moves_the_room_to_its_workshop_map() {
+        let request = |code: &str| {
+            let fields = Fields::from([(0x78, Text(code.into())), (0xa0, Bool(false))]);
+            (WORKSHOP_CODES, IMPORT_CODE, fields)
+        };
+        assert_eq!(import_code(&request(" vaxta ")).as_deref(), Some("VAXTA"));
+        for refused in ["", "../VAXTA", "A.OW", "TOOLONGCODE"] {
+            assert_eq!(import_code(&request(refused)), None, "{refused}");
+        }
+
+        const CHAMBER: u64 = 0x0800_0000_0000_0c48;
+        const SKIRMISH: u64 = 0x0230_0000_0000_0010;
+        let card = Fields::from([(0, Struct(id16(3, 4)))]);
+        let mut room = host([1, 2], "Room", card, [5, 6]);
+        let sent = room.import_mode(CHAMBER, SKIRMISH, "Aim", "Shoot the bots");
+        assert_eq!(sent.last(), Some(&room.roster()));
+        let shown = structure(sent[1].2.get(&0x140)).unwrap();
+        let identity = structure(shown.get(&MODE_IDENTITY)).unwrap();
+        assert_eq!(identity.get(&MODE_NAME), Some(&Text("Aim".into())));
+        assert_eq!(
+            shown.get(&MODE_DESCRIPTION),
+            Some(&Text("Shoot the bots".into()))
+        );
+        let candidates = room
+            .enabled_map_candidates(|mode| (mode == SKIRMISH).then(|| "Skirmish".to_owned()))
+            .unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].map_guid, CHAMBER);
+        assert_eq!(candidates[0].mode_guid, SKIRMISH);
+        assert_eq!(candidates[0].mode_name, "Skirmish");
+        assert_eq!(candidates[0].team_sizes, [6, 6]);
+        assert!(room.public());
     }
 
     #[test]

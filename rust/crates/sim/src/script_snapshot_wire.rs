@@ -43,6 +43,7 @@ mod projection;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use encode::{PresenterChange, presenter_delta};
 pub(crate) use encode::{
     binding_delta, encounter_countdown_delta, encounter_message_delta, encounter_states_delta,
     mode_action_delta,

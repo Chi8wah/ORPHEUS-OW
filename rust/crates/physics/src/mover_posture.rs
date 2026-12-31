@@ -14,6 +14,8 @@ pub const CROUCHED: u32 = 0x2;
 pub const JUMPED: u32 = 0x4;
 const FELL: u32 = 0x8;
 const REAL_JUMP: u32 = 0x400;
+/// The client moves a body with this flag to its new place at once instead of gliding there.
+pub const TELEPORTED: u32 = 0x2000;
 pub const TOUCHING: u32 = 0x20000;
 pub const NOT_GROUND_UNDER: u32 = 0x80000;
 const TURN_HELD: u32 = 0x200000;

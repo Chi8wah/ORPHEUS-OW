@@ -65,6 +65,19 @@ pub struct BodyId {
     pub generation: u64,
 }
 
+/// Steps of opening the hero picker for a Workshop script.
+///
+/// After a pick the client keeps a private "confirmed" flag (288B, variable 17598) and shows the
+/// picker without its hero list. The hero-select key clears the flag, a server open does not. The
+/// flag follows changes of the replicated `PICKED` variable, so raise that once and then open.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum ScriptedSelect {
+    #[default]
+    Idle,
+    RaisePicked,
+    Open,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OwnerRoomActivity {
     Regular,
@@ -88,11 +101,14 @@ pub struct Body {
     pub skin: SkinTheme,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct BotControllerState {
     created: bool,
     possessed: Option<u32>,
     possessed_acked: Option<u32>,
+    /// Counts name changes, so a lost record cannot bring an old name back.
+    renames: u32,
+    name: String,
 }
 
 /// A running owner VM and the authored data used to encode its snapshots.
@@ -223,6 +239,18 @@ pub trait OwnerBodyRuntime: Send + Sync {
         _variable: u32,
         _value: crate::script_wire::Value,
     ) -> Result<(), InitFault> {
+        Ok(())
+    }
+    /// Rounds left in the weapon's clip and the rounds a full clip holds, zero while ammo is
+    /// unlimited.
+    fn weapon_clip(&self) -> Option<[i64; 2]> {
+        None
+    }
+    fn set_weapon_clip(&mut self, _ammo: i64) -> Result<(), InitFault> {
+        Ok(())
+    }
+    /// Resize the clip. Zero makes ammo unlimited until the next size.
+    fn set_weapon_clip_size(&mut self, _size: i64) -> Result<(), InitFault> {
         Ok(())
     }
     fn set_wheel_cosmetics(&mut self, _cosmetics: crate::match_scene::WheelCosmetics) {}
@@ -396,6 +424,10 @@ pub trait OwnerBodyRuntime: Send + Sync {
     }
 
     fn reset_all_cooldowns(&mut self) -> io::Result<usize> {
+        Ok(0)
+    }
+
+    fn set_ability_cooldown(&mut self, _button_mask: u32, _seconds: f64) -> io::Result<usize> {
         Ok(0)
     }
 
@@ -602,6 +634,7 @@ pub struct WorldDelivery {
     payload_mode_view: Option<ProjectedSnapshot>,
     objective_views: BTreeMap<u32, ObjectiveView>,
     objective_placements: BTreeMap<u32, bool>,
+    workshop_ui: delivery::WorkshopUi,
     practice_target_picker_open: bool,
     practice_console_pos: Option<[f64; 3]>,
     payload_pose: Option<crate::world::Movement>,
@@ -627,6 +660,7 @@ pub struct WorldDelivery {
     assembly_choice: Option<u64>,
     assembly_confirmed: bool,
     refresh_selection: bool,
+    scripted_select: ScriptedSelect,
     deferred_hero_pick: Option<(Duration, Message)>,
     picker: Option<crate::scene_assets::AssemblyPicker>,
     team_controller_refresh: Option<delivery::TeamControllerRefresh>,

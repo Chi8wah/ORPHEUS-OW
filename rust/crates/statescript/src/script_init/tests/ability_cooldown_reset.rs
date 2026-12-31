@@ -109,3 +109,183 @@ fn resetting_a_cooldown_keeps_later_activations_timed_in_both_scopes() {
         }
     }
 }
+
+#[test]
+fn set_ability_cooldown_updates_only_matching_button_mask() {
+    let mut model = graph(
+        46,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_beginPlug")],&[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptStateAbility",
+                Some(0),
+                json!({
+                    // Logical button 35 corresponds to command mask 0x0008 (Ability 1).
+                    "m_A5F1A77B":{"$":"STUConfigVarLogicalButton","m_logicalButton":35},
+                    "m_2BBEEAB8":1,
+                    "m_out_CooldownVar":var(830,false),
+                }),
+            ),
+        ],
+        json!([1]),
+        json!([0]),
+    );
+    model["fields"]["m_680A2CB2"] = json!([0]);
+
+    let mut world = EmptyWorld;
+    let mut component = Component::start(
+        Arc::new(store(vec![model])),
+        46,
+        Variables::from([(830, Value::Float(0.0))]),
+        vec![Root::new(2, 46)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    let read_cd = |component: &Component| match component
+        .snapshot()
+        .unwrap()
+        .resolved_bindings
+        .get(&(2, 830))
+    {
+        Some(Value::Float(seconds)) => *seconds,
+        other => panic!("expected cooldown float, got {other:?}"),
+    };
+
+    assert_eq!(read_cd(&component), 0.0);
+    // Ability 2 (0x0010) does not match button 35.
+    assert_eq!(
+        component
+            .set_ability_cooldown(0x0010, 2.5, &mut world)
+            .unwrap(),
+        0
+    );
+    assert_eq!(read_cd(&component), 0.0);
+    // Ability 1 (0x0008) matches button 35 and updates the linked cooldown timer.
+    assert_eq!(
+        component
+            .set_ability_cooldown(0x0008, 2.5, &mut world)
+            .unwrap(),
+        1
+    );
+    assert!((read_cd(&component) - 2.5).abs() < 1e-4);
+    assert_eq!(
+        component
+            .set_ability_cooldown(0x0008, 0.0, &mut world)
+            .unwrap(),
+        1
+    );
+    assert_eq!(read_cd(&component), 0.0);
+}
+
+#[test]
+fn set_ability_cooldown_brings_the_next_charge_of_an_ability_with_charges() {
+    // The shape Blink and the other abilities with charges share: the ability names a charge
+    // variable instead of a cooldown, and a chase counts variable 61 down to the next charge.
+    let mut model = graph(
+        46,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_beginPlug"),(2,"m_beginPlug")],&[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptStateAbility",
+                Some(0),
+                json!({
+                    "m_A5F1A77B":{"$":"STUConfigVarLogicalButton","m_logicalButton":35},
+                    "m_2BBEEAB8":1,
+                    "m_83CE3EE8":var(11,false),
+                }),
+            ),
+            node(
+                2,
+                "STUStatescriptStateChaseVar",
+                Some(1),
+                json!({
+                    "m_out_Var":var(61,false),
+                    "m_destination":{"$":"STUConfigVarInt","m_value":0},
+                    "m_EB0FC261":{"$":"STUConfigVarFloat","m_value":3.0},
+                    "m_onFinishedPlug":plug(&[(3,"m_inPlug")],&[]),
+                }),
+            ),
+            node(
+                3,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({"m_out_Var":var(11,false),"m_value":{"$":"STUConfigVarInt","m_value":1}}),
+            ),
+        ],
+        json!([1, 2]),
+        json!([0]),
+    );
+    model["fields"]["m_680A2CB2"] = json!([0]);
+
+    let mut world = EmptyWorld;
+    let mut component = Component::start(
+        Arc::new(store(vec![model])),
+        46,
+        Variables::new(),
+        vec![Root::new(2, 46)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    let step = |component: &mut Component, world: &mut EmptyWorld, frame| {
+        component
+            .advance_command(
+                Command {
+                    frame,
+                    ..Default::default()
+                },
+                world,
+            )
+            .unwrap();
+    };
+    let has_charge = |component: &Component| {
+        component.snapshot().unwrap().instances[&2]
+            .variables
+            .get(&11)
+            .is_some_and(|value| crate::script_expr::to_float(value) >= 1.0)
+    };
+
+    step(&mut component, &mut world, 1);
+    // Another ability's button leaves the timer alone.
+    assert_eq!(
+        component
+            .set_ability_cooldown(0x0010, 0.0, &mut world)
+            .unwrap(),
+        0
+    );
+    step(&mut component, &mut world, 2);
+    step(&mut component, &mut world, 3);
+    assert!(!has_charge(&component));
+    // Its own button ends the wait, so the script adds the charge itself.
+    assert_eq!(
+        component
+            .set_ability_cooldown(0x0008, 0.0, &mut world)
+            .unwrap(),
+        1
+    );
+    step(&mut component, &mut world, 4);
+    step(&mut component, &mut world, 5);
+    assert!(has_charge(&component));
+    // Nothing is left to refill.
+    assert_eq!(
+        component
+            .set_ability_cooldown(0x0008, 0.0, &mut world)
+            .unwrap(),
+        0
+    );
+}

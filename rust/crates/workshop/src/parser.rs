@@ -1,20 +1,52 @@
 //! Recursive-descent parser for authentic Overwatch 1 Workshop script text.
 
+use std::collections::BTreeMap;
+
 use thiserror::Error;
 
-use crate::ast::{
-    WorkshopAction, WorkshopBinOp, WorkshopEventKind, WorkshopExpr, WorkshopModifyOp,
-    WorkshopProgram, WorkshopRule, WorkshopTeamFilter, WorkshopUnaryOp, WorkshopWaitBehavior,
+use crate::{
+    ast::{
+        WorkshopAction, WorkshopBinOp, WorkshopEventKind, WorkshopExpr, WorkshopProgram,
+        WorkshopRule, WorkshopTeamFilter, WorkshopUnaryOp,
+    },
+    parser_actions::parse_action_stmt,
+    validate::validate_rule,
 };
+
+const MAX_EXPR_DEPTH: usize = 64;
+const MAX_EXPR_LINKS: usize = 256;
+
+const HYPHEN_PREFIXES: &[&str] = &[
+    "built", "in", "off", "first", "third", "line", "pre", "co", "auto", "sub", "anti", "multi",
+    "non", "self", "re", "un", "if", "then",
+];
 
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
 pub enum WorkshopParseError {
-    #[error("workshop parse error at byte {offset}: {message}")]
-    Syntax { offset: usize, message: String },
+    #[error("workshop parse error at line {line} (byte {offset}): {message}")]
+    Syntax {
+        line: usize,
+        offset: usize,
+        message: String,
+    },
 }
 
-fn err(offset: usize, message: impl Into<String>) -> WorkshopParseError {
+pub(crate) fn line_number_at(source: &str, offset: usize) -> usize {
+    let clamped = offset.min(source.len());
+    source.as_bytes()[..clamped]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+        + 1
+}
+
+pub(crate) fn syntax_err(
+    source: &str,
+    offset: usize,
+    message: impl Into<String>,
+) -> WorkshopParseError {
     WorkshopParseError::Syntax {
+        line: line_number_at(source, offset),
         offset,
         message: message.into(),
     }
@@ -26,25 +58,55 @@ pub fn parse_workshop(source: &str) -> Result<WorkshopProgram, WorkshopParseErro
     parser.parse_program()
 }
 
-struct Parser<'a> {
+pub(crate) struct Parser<'a> {
     src: &'a str,
     pos: usize,
+    end: usize,
+    /// Nesting of the expression being read, and its chained operators.
+    depth: usize,
+    links: usize,
 }
 
 impl<'a> Parser<'a> {
-    fn new(src: &'a str) -> Self {
-        Self { src, pos: 0 }
+    pub(crate) fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            pos: 0,
+            end: src.len(),
+            depth: 0,
+            links: 0,
+        }
+    }
+
+    pub(crate) fn new_slice(src: &'a str, start: usize, end: usize) -> Self {
+        let clamped_end = end.min(src.len());
+        let clamped_start = start.min(clamped_end);
+        Self {
+            src,
+            pos: clamped_start,
+            end: clamped_end,
+            depth: 0,
+            links: 0,
+        }
+    }
+
+    pub(crate) fn pos(&self) -> usize {
+        self.pos
+    }
+
+    fn err(&self, offset: usize, message: impl Into<String>) -> WorkshopParseError {
+        syntax_err(self.src, offset, message)
     }
 
     fn rest(&self) -> &'a str {
-        &self.src[self.pos..]
+        &self.src[self.pos..self.end]
     }
 
-    fn eof(&self) -> bool {
-        self.pos >= self.src.len()
+    pub(crate) fn eof(&self) -> bool {
+        self.pos >= self.end
     }
 
-    fn skip_ws(&mut self) {
+    pub(crate) fn skip_ws(&mut self) {
         loop {
             let rest = self.rest();
             if let Some(ch) = rest.chars().next() {
@@ -57,7 +119,7 @@ impl<'a> Parser<'a> {
                 if let Some(nl) = rest.find('\n') {
                     self.pos += nl + 1;
                 } else {
-                    self.pos = self.src.len();
+                    self.pos = self.end;
                 }
                 continue;
             }
@@ -65,7 +127,7 @@ impl<'a> Parser<'a> {
                 if let Some(end) = stripped.find("*/") {
                     self.pos += 2 + end + 2;
                 } else {
-                    self.pos = self.src.len();
+                    self.pos = self.end;
                 }
                 continue;
             }
@@ -84,11 +146,11 @@ impl<'a> Parser<'a> {
             self.pos += expected.len_utf8();
             Ok(())
         } else {
-            Err(err(self.pos, format!("expected '{expected}'")))
+            Err(self.err(self.pos, format!("expected '{expected}'")))
         }
     }
 
-    fn try_consume_str(&mut self, lit: &str) -> bool {
+    pub(crate) fn try_consume_str(&mut self, lit: &str) -> bool {
         self.skip_ws();
         if self.rest().starts_with(lit) {
             self.pos += lit.len();
@@ -101,7 +163,11 @@ impl<'a> Parser<'a> {
     fn try_consume_keyword(&mut self, kw: &str) -> bool {
         self.skip_ws();
         let rest = self.rest();
-        if rest.len() >= kw.len() && rest[..kw.len()].eq_ignore_ascii_case(kw) {
+        if rest
+            .as_bytes()
+            .get(..kw.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(kw.as_bytes()))
+        {
             let next = rest[kw.len()..].chars().next();
             if next.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_') {
                 self.pos += kw.len();
@@ -115,7 +181,7 @@ impl<'a> Parser<'a> {
         self.skip_ws();
         let start = self.pos;
         if !self.rest().starts_with('"') {
-            return Err(err(start, "expected string literal"));
+            return Err(self.err(start, "expected string literal"));
         }
         self.pos += 1;
         let mut out = String::new();
@@ -125,7 +191,7 @@ impl<'a> Parser<'a> {
                 '"' => return Ok(out),
                 '\\' => {
                     let Some(esc) = self.rest().chars().next() else {
-                        return Err(err(start, "unterminated string escape"));
+                        return Err(self.err(start, "unterminated string escape"));
                     };
                     self.pos += esc.len_utf8();
                     match esc {
@@ -140,7 +206,7 @@ impl<'a> Parser<'a> {
                 other => out.push(other),
             }
         }
-        Err(err(start, "unterminated string literal"))
+        Err(self.err(start, "unterminated string literal"))
     }
 
     fn parse_ident(&mut self) -> Result<String, WorkshopParseError> {
@@ -148,14 +214,14 @@ impl<'a> Parser<'a> {
         let start = self.pos;
         let mut end = start;
         for ch in self.rest().chars() {
-            if ch.is_ascii_alphanumeric() || ch == '_' {
+            if ch.is_alphanumeric() || ch == '_' {
                 end += ch.len_utf8();
             } else {
                 break;
             }
         }
         if end == start {
-            return Err(err(start, "expected identifier"));
+            return Err(self.err(start, "expected identifier"));
         }
         self.pos = end;
         Ok(self.src[start..end].to_owned())
@@ -183,18 +249,38 @@ impl<'a> Parser<'a> {
         let text = &self.src[start..end];
         let value = text
             .parse::<f64>()
-            .map_err(|_| err(start, format!("invalid number '{text}'")))?;
+            .map_err(|_| self.err(start, format!("invalid number '{text}'")))?;
         self.pos = end;
         Ok(value)
     }
 
-    fn read_balanced_block(&mut self) -> Result<String, WorkshopParseError> {
+    fn read_balanced_block(&mut self) -> Result<(usize, usize), WorkshopParseError> {
         self.consume_char('{')?;
+        let open_pos = self.pos.saturating_sub(1);
         let start = self.pos;
         let mut depth = 1usize;
         let mut in_string = false;
         while depth > 0 {
-            let Some(ch) = self.rest().chars().next() else {
+            let rest = self.rest();
+            if !in_string {
+                if rest.starts_with("//") {
+                    if let Some(nl) = rest.find('\n') {
+                        self.pos += nl + 1;
+                    } else {
+                        self.pos = self.end;
+                    }
+                    continue;
+                }
+                if let Some(stripped) = rest.strip_prefix("/*") {
+                    if let Some(close) = stripped.find("*/") {
+                        self.pos += 2 + close + 2;
+                    } else {
+                        return Err(self.err(self.pos, "unterminated block comment"));
+                    }
+                    continue;
+                }
+            }
+            let Some(ch) = rest.chars().next() else {
                 break;
             };
             self.pos += ch.len_utf8();
@@ -216,9 +302,9 @@ impl<'a> Parser<'a> {
             }
         }
         if depth != 0 {
-            return Err(err(start, "unterminated '{' block"));
+            return Err(self.err(open_pos, "unterminated '{' block"));
         }
-        Ok(self.src[start..self.pos - 1].to_owned())
+        Ok((start, self.pos - 1))
     }
 
     fn parse_program(&mut self) -> Result<WorkshopProgram, WorkshopParseError> {
@@ -229,8 +315,8 @@ impl<'a> Parser<'a> {
                 break;
             }
             if self.try_consume_keyword("settings") {
-                let raw = self.read_balanced_block()?;
-                for line in raw.lines() {
+                let (s, e) = self.read_balanced_block()?;
+                for line in self.src[s..e].lines() {
                     let trimmed = line.trim();
                     if let Some((k, v)) = trimmed.split_once(':') {
                         program
@@ -241,16 +327,21 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.try_consume_keyword("variables") {
-                let raw = self.read_balanced_block()?;
-                parse_variables_block(&raw, &mut program);
+                let (s, e) = self.read_balanced_block()?;
+                parse_variables_block(&self.src[s..e], &mut program);
+                continue;
+            }
+            if self.try_consume_keyword("subroutines") {
+                let _ = self.read_balanced_block()?;
                 continue;
             }
             let disabled = self.try_consume_keyword("disabled");
             if self.try_consume_keyword("rule") {
-                program.rules.push(self.parse_rule(disabled)?);
+                let rule = self.parse_rule(disabled, &mut program.unknown_names)?;
+                program.rules.push(rule);
                 continue;
             }
-            return Err(err(
+            return Err(self.err(
                 self.pos,
                 format!(
                     "unexpected top-level token near '{}'",
@@ -261,7 +352,11 @@ impl<'a> Parser<'a> {
         Ok(program)
     }
 
-    fn parse_rule(&mut self, disabled: bool) -> Result<WorkshopRule, WorkshopParseError> {
+    fn parse_rule(
+        &mut self,
+        disabled: bool,
+        unknown_names: &mut BTreeMap<String, usize>,
+    ) -> Result<WorkshopRule, WorkshopParseError> {
         self.consume_char('(')?;
         let name = self.parse_string()?;
         self.consume_char(')')?;
@@ -270,6 +365,8 @@ impl<'a> Parser<'a> {
         let mut event = WorkshopEventKind::OngoingGlobal;
         let mut team_filter = WorkshopTeamFilter::All;
         let mut hero_filter = None;
+        let mut subroutine = None;
+        let mut unknown_event = None;
         let mut conditions = Vec::new();
         let mut actions = Vec::new();
 
@@ -278,44 +375,72 @@ impl<'a> Parser<'a> {
             if self.try_consume_str("}") {
                 break;
             }
+            if self.eof() {
+                return Err(self.err(self.pos, "unterminated rule block"));
+            }
             if self.try_consume_keyword("event") {
-                let raw = self.read_balanced_block()?;
-                let (ev, team, hero) = parse_event_block(&raw, self.pos)?;
+                let (s, e) = self.read_balanced_block()?;
+                let (ev, team, hero, unk_ev) = parse_event_block(self.src, s, e)?;
                 event = ev;
                 team_filter = team;
                 hero_filter = hero;
+                if ev == WorkshopEventKind::Subroutine {
+                    subroutine = event_line(&self.src[s..e], 1).map(|l| l.to_ascii_lowercase());
+                }
+                unknown_event = unk_ev;
             } else if self.try_consume_keyword("conditions") {
-                let raw = self.read_balanced_block()?;
-                conditions = parse_conditions_block(&raw)?;
+                let (s, e) = self.read_balanced_block()?;
+                conditions = parse_conditions_block(self.src, s, e)?;
             } else if self.try_consume_keyword("actions") {
-                let raw = self.read_balanced_block()?;
-                actions = parse_actions_block(&raw)?;
+                let (s, e) = self.read_balanced_block()?;
+                actions = parse_actions_block(self.src, s, e)?;
             } else {
-                return Err(err(
-                    self.pos,
-                    "expected 'event', 'conditions', or 'actions'",
-                ));
+                return Err(self.err(self.pos, "expected 'event', 'conditions', or 'actions'"));
             }
         }
 
-        Ok(WorkshopRule {
+        let mut rule = WorkshopRule {
             name,
             disabled,
+            disabled_reasons: Vec::new(),
             event,
             team_filter,
             hero_filter,
+            subroutine,
             conditions,
             actions,
-        })
+        };
+        validate_rule(&mut rule, unknown_event, unknown_names);
+        Ok(rule)
     }
 
-    fn parse_expr(&mut self) -> Result<WorkshopExpr, WorkshopParseError> {
-        self.parse_or()
+    pub(crate) fn parse_expr(&mut self) -> Result<WorkshopExpr, WorkshopParseError> {
+        if self.depth == 0 {
+            self.links = 0;
+        }
+        self.parse_choice()
+    }
+
+    fn parse_choice(&mut self) -> Result<WorkshopExpr, WorkshopParseError> {
+        let condition = self.parse_or()?;
+        if !self.try_consume_str("?") {
+            return Ok(condition);
+        }
+        // `a ? b : c` is the client's own text for If-Then-Else.
+        self.count_link()?;
+        let then = self.parse_choice()?;
+        self.consume_char(':')?;
+        let otherwise = self.parse_choice()?;
+        Ok(WorkshopExpr::Call {
+            name: "if-then-else".into(),
+            args: vec![condition, then, otherwise],
+        })
     }
 
     fn parse_or(&mut self) -> Result<WorkshopExpr, WorkshopParseError> {
         let mut left = self.parse_and()?;
         while self.try_consume_str("||") {
+            self.count_link()?;
             let right = self.parse_and()?;
             left = WorkshopExpr::Binary {
                 op: WorkshopBinOp::Or,
@@ -329,6 +454,7 @@ impl<'a> Parser<'a> {
     fn parse_and(&mut self) -> Result<WorkshopExpr, WorkshopParseError> {
         let mut left = self.parse_cmp()?;
         while self.try_consume_str("&&") {
+            self.count_link()?;
             let right = self.parse_cmp()?;
             left = WorkshopExpr::Binary {
                 op: WorkshopBinOp::And,
@@ -357,6 +483,7 @@ impl<'a> Parser<'a> {
             } else {
                 break;
             };
+            self.count_link()?;
             let right = self.parse_add()?;
             left = WorkshopExpr::Binary {
                 op,
@@ -377,6 +504,7 @@ impl<'a> Parser<'a> {
             } else {
                 break;
             };
+            self.count_link()?;
             let right = self.parse_mul()?;
             left = WorkshopExpr::Binary {
                 op,
@@ -399,6 +527,7 @@ impl<'a> Parser<'a> {
             } else {
                 break;
             };
+            self.count_link()?;
             let right = self.parse_unary()?;
             left = WorkshopExpr::Binary {
                 op,
@@ -409,7 +538,26 @@ impl<'a> Parser<'a> {
         Ok(left)
     }
 
+    /// Every level of an expression costs stack here and again when the rule runs.
     fn parse_unary(&mut self) -> Result<WorkshopExpr, WorkshopParseError> {
+        if self.depth >= MAX_EXPR_DEPTH {
+            return Err(self.err(self.pos, "expression is nested too deeply"));
+        }
+        self.depth += 1;
+        let expr = self.parse_operand();
+        self.depth -= 1;
+        expr
+    }
+
+    fn count_link(&mut self) -> Result<(), WorkshopParseError> {
+        self.links += 1;
+        if self.links > MAX_EXPR_LINKS {
+            return Err(self.err(self.pos, "expression is too long"));
+        }
+        Ok(())
+    }
+
+    fn parse_operand(&mut self) -> Result<WorkshopExpr, WorkshopParseError> {
         if self.try_consume_str("!") {
             let expr = self.parse_unary()?;
             return Ok(WorkshopExpr::Unary {
@@ -429,19 +577,32 @@ impl<'a> Parser<'a> {
 
     fn parse_postfix(&mut self) -> Result<WorkshopExpr, WorkshopParseError> {
         let mut expr = self.parse_primary()?;
-        while self.try_consume_str(".") {
-            let field = self.parse_ident()?;
-            expr = WorkshopExpr::PlayerVar {
-                target: Box::new(expr),
-                name: field,
-            };
+        loop {
+            if self.try_consume_str(".") {
+                self.count_link()?;
+                let field = self.parse_ident()?;
+                expr = WorkshopExpr::PlayerVar {
+                    target: Box::new(expr),
+                    name: field,
+                };
+            } else if self.try_consume_str("[") {
+                self.count_link()?;
+                let idx = self.parse_expr()?;
+                self.consume_char(']')?;
+                expr = WorkshopExpr::Call {
+                    name: String::from("value in array"),
+                    args: vec![expr, idx],
+                };
+            } else {
+                break;
+            }
         }
         Ok(expr)
     }
 
     fn parse_primary(&mut self) -> Result<WorkshopExpr, WorkshopParseError> {
         let Some(ch) = self.peek_char() else {
-            return Err(err(self.pos, "unexpected end of expression"));
+            return Err(self.err(self.pos, "unexpected end of expression"));
         };
         if ch == '(' {
             self.consume_char('(')?;
@@ -456,8 +617,7 @@ impl<'a> Parser<'a> {
             return Ok(WorkshopExpr::Number(self.parse_number()?));
         }
 
-        // Read multi-word OW1 Workshop identifier / function name (e.g. "Event Player",
-        // "Is Button Held", "Distance Between", "Global.A").
+        let name_pos = self.pos;
         let name = self.parse_workshop_name()?;
         let lower = name.to_ascii_lowercase();
 
@@ -467,47 +627,55 @@ impl<'a> Parser<'a> {
         }
 
         if self.try_consume_str("(") {
+            if lower == "hero" {
+                let label = self.parse_raw_paren_label()?;
+                return Ok(WorkshopExpr::Hero(label));
+            }
+            if lower == "compare" {
+                return self.parse_compare();
+            }
+            // Names such as "Route 66", "King's Row" and "Watchpoint: Gibraltar".
+            if matches!(lower.as_str(), "map" | "game mode") {
+                let label = self.parse_raw_paren_label()?;
+                return Ok(WorkshopExpr::Call {
+                    name: lower,
+                    args: vec![WorkshopExpr::String(label)],
+                });
+            }
             let args = self.parse_arg_list()?;
             return match lower.as_str() {
                 "vector" => {
                     if args.len() != 3 {
-                        return Err(err(self.pos, "Vector expects 3 arguments"));
+                        return Err(self.err(name_pos, "Vector expects 3 arguments"));
                     }
                     let mut it = args.into_iter();
                     Ok(WorkshopExpr::Vector {
-                        x: Box::new(next_arg(&mut it, self.pos)?),
-                        y: Box::new(next_arg(&mut it, self.pos)?),
-                        z: Box::new(next_arg(&mut it, self.pos)?),
+                        x: Box::new(next_arg(&mut it, self.src, name_pos)?),
+                        y: Box::new(next_arg(&mut it, self.src, name_pos)?),
+                        z: Box::new(next_arg(&mut it, self.src, name_pos)?),
                     })
                 }
                 "button" => {
                     let arg = args
                         .into_iter()
                         .next()
-                        .ok_or_else(|| err(self.pos, "Button expects 1 argument"))?;
+                        .ok_or_else(|| self.err(name_pos, "Button expects 1 argument"))?;
                     Ok(WorkshopExpr::Button(expr_as_label(&arg)))
-                }
-                "hero" => {
-                    let arg = args
-                        .into_iter()
-                        .next()
-                        .ok_or_else(|| err(self.pos, "Hero expects 1 argument"))?;
-                    Ok(WorkshopExpr::Hero(expr_as_label(&arg)))
                 }
                 "global variable" => {
                     let arg = args
                         .into_iter()
                         .next()
-                        .ok_or_else(|| err(self.pos, "Global Variable expects 1 argument"))?;
+                        .ok_or_else(|| self.err(name_pos, "Global Variable expects 1 argument"))?;
                     Ok(WorkshopExpr::GlobalVar(expr_as_label(&arg)))
                 }
                 "player variable" => {
                     if args.len() != 2 {
-                        return Err(err(self.pos, "Player Variable expects 2 arguments"));
+                        return Err(self.err(name_pos, "Player Variable expects 2 arguments"));
                     }
                     let mut it = args.into_iter();
-                    let target = next_arg(&mut it, self.pos)?;
-                    let var = next_arg(&mut it, self.pos)?;
+                    let target = next_arg(&mut it, self.src, name_pos)?;
+                    let var = next_arg(&mut it, self.src, name_pos)?;
                     Ok(WorkshopExpr::PlayerVar {
                         target: Box::new(target),
                         name: expr_as_label(&var),
@@ -517,28 +685,24 @@ impl<'a> Parser<'a> {
                     let mut it = args.into_iter();
                     Ok(WorkshopExpr::Binary {
                         op: WorkshopBinOp::And,
-                        left: Box::new(next_arg(&mut it, self.pos)?),
-                        right: Box::new(next_arg(&mut it, self.pos)?),
+                        left: Box::new(next_arg(&mut it, self.src, name_pos)?),
+                        right: Box::new(next_arg(&mut it, self.src, name_pos)?),
                     })
                 }
                 "or" if args.len() == 2 => {
                     let mut it = args.into_iter();
                     Ok(WorkshopExpr::Binary {
                         op: WorkshopBinOp::Or,
-                        left: Box::new(next_arg(&mut it, self.pos)?),
-                        right: Box::new(next_arg(&mut it, self.pos)?),
+                        left: Box::new(next_arg(&mut it, self.src, name_pos)?),
+                        right: Box::new(next_arg(&mut it, self.src, name_pos)?),
                     })
                 }
                 "not" if args.len() == 1 => {
                     let mut it = args.into_iter();
                     Ok(WorkshopExpr::Unary {
                         op: WorkshopUnaryOp::Not,
-                        expr: Box::new(next_arg(&mut it, self.pos)?),
+                        expr: Box::new(next_arg(&mut it, self.src, name_pos)?),
                     })
-                }
-                "custom string" | "string" => {
-                    let first = args.into_iter().next().unwrap_or(WorkshopExpr::Null);
-                    Ok(first)
                 }
                 _ => Ok(WorkshopExpr::Call { name: lower, args }),
             };
@@ -557,23 +721,53 @@ impl<'a> Parser<'a> {
             "current array element" => Ok(WorkshopExpr::CurrentArrayElement),
             "current array index" => Ok(WorkshopExpr::CurrentArrayIndex),
             "last text id" => Ok(WorkshopExpr::LastTextId),
-            _ => Ok(WorkshopExpr::String(name)),
+            _ => Ok(WorkshopExpr::Ident(name)),
         }
     }
 
-    fn parse_workshop_name(&mut self) -> Result<String, WorkshopParseError> {
+    pub(crate) fn parse_workshop_name(&mut self) -> Result<String, WorkshopParseError> {
         self.skip_ws();
         let start = self.pos;
         let first = self.parse_ident()?;
         let mut parts = vec![first];
         loop {
+            // Allow hyphenated OW1 Workshop words like "Built-In" or "In-World" with no spaces.
+            if self.rest().starts_with('-')
+                && self.rest()[1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic())
+                && parts.last().is_some_and(|w| {
+                    HYPHEN_PREFIXES.iter().any(|prefix| {
+                        w.rsplit('-')
+                            .next()
+                            .is_some_and(|part| part.eq_ignore_ascii_case(prefix))
+                    })
+                })
+            {
+                self.pos += 1;
+                let suffix = self.parse_ident()?;
+                if let Some(last) = parts.last_mut() {
+                    last.push('-');
+                    last.push_str(&suffix);
+                }
+                continue;
+            }
             let saved = self.pos;
             self.skip_ws();
             let Some(next_ch) = self.rest().chars().next() else {
                 self.pos = saved;
                 break;
             };
-            if !next_ch.is_ascii_alphabetic() {
+            let allow_slot_digit = matches!(next_ch, '1' | '2')
+                && parts.last().is_some_and(|w| {
+                    w.eq_ignore_ascii_case("team") || w.eq_ignore_ascii_case("ability")
+                })
+                && self.rest()[1..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+            if !next_ch.is_alphabetic() && !allow_slot_digit {
                 self.pos = saved;
                 break;
             }
@@ -581,12 +775,64 @@ impl<'a> Parser<'a> {
             parts.push(word);
         }
         if parts.is_empty() {
-            return Err(err(start, "expected workshop identifier"));
+            return Err(self.err(start, "expected workshop identifier"));
         }
         Ok(parts.join(" "))
     }
 
-    fn parse_arg_list(&mut self) -> Result<Vec<WorkshopExpr>, WorkshopParseError> {
+    /// `Compare(left, ==, right)`, the function form of a comparison.
+    fn parse_compare(&mut self) -> Result<WorkshopExpr, WorkshopParseError> {
+        let left = self.parse_expr()?;
+        self.consume_char(',')?;
+        let op = [
+            ("==", WorkshopBinOp::Eq),
+            ("!=", WorkshopBinOp::Ne),
+            ("<=", WorkshopBinOp::Le),
+            (">=", WorkshopBinOp::Ge),
+            ("<", WorkshopBinOp::Lt),
+            (">", WorkshopBinOp::Gt),
+        ]
+        .into_iter()
+        .find_map(|(text, op)| self.try_consume_str(text).then_some(op))
+        .ok_or_else(|| self.err(self.pos, "Compare expects a comparison operator"))?;
+        self.consume_char(',')?;
+        let right = self.parse_expr()?;
+        self.consume_char(')')?;
+        Ok(WorkshopExpr::Binary {
+            op,
+            left: Box::new(left),
+            right: Box::new(right),
+        })
+    }
+
+    fn parse_raw_paren_label(&mut self) -> Result<String, WorkshopParseError> {
+        self.skip_ws();
+        let start = self.pos;
+        if self.rest().starts_with('"') {
+            let label = self.parse_string()?;
+            self.consume_char(')')?;
+            return Ok(label);
+        }
+        let mut depth = 1usize;
+        while depth > 0 {
+            let Some(ch) = self.rest().chars().next() else {
+                return Err(self.err(start, "unterminated '(' in Hero label"));
+            };
+            self.pos += ch.len_utf8();
+            match ch {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+        }
+        let label = self.src[start..self.pos - 1].trim();
+        if label.is_empty() {
+            return Err(self.err(start, "Hero expects 1 argument"));
+        }
+        Ok(label.to_owned())
+    }
+
+    pub(crate) fn parse_arg_list(&mut self) -> Result<Vec<WorkshopExpr>, WorkshopParseError> {
         let mut args = Vec::new();
         if self.try_consume_str(")") {
             return Ok(args);
@@ -603,13 +849,25 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn expr_as_label(expr: &WorkshopExpr) -> String {
+pub(crate) fn expr_as_label(expr: &WorkshopExpr) -> String {
     match expr {
-        WorkshopExpr::String(s) | WorkshopExpr::Button(s) | WorkshopExpr::Hero(s) => s.clone(),
+        WorkshopExpr::String(s)
+        | WorkshopExpr::Ident(s)
+        | WorkshopExpr::Button(s)
+        | WorkshopExpr::Hero(s) => s.clone(),
         WorkshopExpr::GlobalVar(v) => v.clone(),
         WorkshopExpr::Number(n) => n.to_string(),
         other => format!("{other:?}"),
     }
+}
+
+pub(crate) fn next_arg(
+    it: &mut std::vec::IntoIter<WorkshopExpr>,
+    src: &str,
+    pos: usize,
+) -> Result<WorkshopExpr, WorkshopParseError> {
+    it.next()
+        .ok_or_else(|| syntax_err(src, pos, "missing workshop argument"))
 }
 
 fn parse_variables_block(raw: &str, program: &mut WorkshopProgram) {
@@ -640,37 +898,53 @@ fn parse_variables_block(raw: &str, program: &mut WorkshopProgram) {
     }
 }
 
-fn parse_event_block(
-    raw: &str,
-    offset: usize,
-) -> Result<(WorkshopEventKind, WorkshopTeamFilter, Option<String>), WorkshopParseError> {
-    let lines: Vec<String> = raw
-        .lines()
+/// The `index`-th line of an event block, without its semicolon.
+fn event_line(raw: &str, index: usize) -> Option<&str> {
+    raw.lines()
         .map(|l| {
             l.split("//")
                 .next()
                 .unwrap_or("")
                 .trim()
                 .trim_end_matches(';')
-                .to_owned()
         })
         .filter(|l| !l.is_empty())
-        .collect();
-    let first = lines
-        .first()
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    let kind = match first.as_str() {
-        "ongoing - global" => WorkshopEventKind::OngoingGlobal,
-        "ongoing - each player" => WorkshopEventKind::OngoingEachPlayer,
-        "player dealt damage" => WorkshopEventKind::PlayerDealtDamage,
-        "player took damage" => WorkshopEventKind::PlayerTookDamage,
-        "player earned elimination" => WorkshopEventKind::PlayerEarnedElimination,
-        "player joined match" => WorkshopEventKind::PlayerJoinedMatch,
-        "player died" => WorkshopEventKind::PlayerDied,
-        other => {
-            return Err(err(offset, format!("unsupported workshop event '{other}'")));
-        }
+        .nth(index)
+}
+
+fn parse_event_block(
+    src: &str,
+    start: usize,
+    end: usize,
+) -> Result<
+    (
+        WorkshopEventKind,
+        WorkshopTeamFilter,
+        Option<String>,
+        Option<String>,
+    ),
+    WorkshopParseError,
+> {
+    let raw = &src[start..end];
+    let lines: Vec<&str> = (0..3).map_while(|i| event_line(raw, i)).collect();
+    let Some(first_raw) = lines.first() else {
+        return Err(syntax_err(src, start, "empty event block"));
+    };
+    let first = first_raw.to_ascii_lowercase();
+    let (kind, unknown_event) = match first.as_str() {
+        "ongoing - global" => (WorkshopEventKind::OngoingGlobal, None),
+        "ongoing - each player" => (WorkshopEventKind::OngoingEachPlayer, None),
+        "player dealt damage" => (WorkshopEventKind::PlayerDealtDamage, None),
+        "player took damage" => (WorkshopEventKind::PlayerTookDamage, None),
+        "player earned elimination" => (WorkshopEventKind::PlayerEarnedElimination, None),
+        "player joined match" => (WorkshopEventKind::PlayerJoinedMatch, None),
+        "player died" => (WorkshopEventKind::PlayerDied, None),
+        "player dealt final blow" => (WorkshopEventKind::PlayerDealtFinalBlow, None),
+        "player dealt healing" => (WorkshopEventKind::PlayerDealtHealing, None),
+        "player received healing" => (WorkshopEventKind::PlayerReceivedHealing, None),
+        "player left match" => (WorkshopEventKind::PlayerLeftMatch, None),
+        "subroutine" => (WorkshopEventKind::Subroutine, None),
+        other => (WorkshopEventKind::OngoingGlobal, Some(other.to_owned())),
     };
     let team = match lines.get(1).map(|s| s.to_ascii_lowercase()).as_deref() {
         Some("team 1") => WorkshopTeamFilter::Team1,
@@ -681,487 +955,202 @@ fn parse_event_block(
         if h.eq_ignore_ascii_case("all") {
             None
         } else {
-            Some(h.clone())
+            Some((*h).to_owned())
         }
     });
-    Ok((kind, team, hero))
+    Ok((kind, team, hero, unknown_event))
 }
 
-fn split_statements(raw: &str) -> Vec<String> {
+fn split_statement_spans(
+    src: &str,
+    start: usize,
+    end: usize,
+) -> Result<Vec<(usize, usize)>, WorkshopParseError> {
     let mut out = Vec::new();
-    let mut current = String::new();
+    let mut i = start;
+    let mut stmt_start: Option<usize> = None;
     let mut in_string = false;
+    let mut string_start = start;
     let mut paren_depth = 0usize;
-    let mut chars = raw.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if !in_string && ch == '/' && chars.peek() == Some(&'/') {
-            for c in chars.by_ref() {
-                if c == '\n' {
-                    break;
+    let mut open_paren_pos = start;
+
+    while i < end {
+        let rest = &src[i..end];
+        if !in_string {
+            if rest.starts_with("//") {
+                if let Some(nl) = rest.find('\n') {
+                    i += nl + 1;
+                } else {
+                    i = end;
                 }
+                continue;
             }
+            if let Some(stripped) = rest.strip_prefix("/*") {
+                if let Some(close) = stripped.find("*/") {
+                    i += 2 + close + 2;
+                    continue;
+                }
+                return Err(syntax_err(src, i, "unterminated block comment"));
+            }
+        }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        let next_i = i + ch.len_utf8();
+        if in_string {
+            if ch == '\\' {
+                if let Some(esc) = src[next_i..end].chars().next() {
+                    i = next_i + esc.len_utf8();
+                } else {
+                    return Err(syntax_err(src, string_start, "unterminated string escape"));
+                }
+                continue;
+            }
+            if ch == '"' {
+                in_string = false;
+            }
+            i = next_i;
             continue;
         }
         if ch == '"' {
-            in_string = !in_string;
-            current.push(ch);
+            if stmt_start.is_none() {
+                stmt_start = Some(i);
+            }
+            in_string = true;
+            string_start = i;
+            i = next_i;
             continue;
         }
-        if !in_string {
-            match ch {
-                '(' => paren_depth += 1,
-                ')' => paren_depth = paren_depth.saturating_sub(1),
-                ';' if paren_depth == 0 => {
-                    let trimmed = current.trim();
-                    if !trimmed.is_empty() {
-                        out.push(trimmed.to_owned());
-                    }
-                    current.clear();
-                    continue;
+        match ch {
+            '(' => {
+                if stmt_start.is_none() {
+                    stmt_start = Some(i);
                 }
-                _ => {}
+                if paren_depth == 0 {
+                    open_paren_pos = i;
+                }
+                paren_depth += 1;
+            }
+            ')' => {
+                if paren_depth == 0 {
+                    return Err(syntax_err(src, i, "unexpected ')'"));
+                }
+                paren_depth -= 1;
+            }
+            ';' if paren_depth == 0 => {
+                if let Some(s) = stmt_start.take() {
+                    if !src[s..i].trim().is_empty() {
+                        out.push((s, i));
+                    }
+                }
+            }
+            c if c.is_whitespace() => {}
+            _ => {
+                if stmt_start.is_none() {
+                    stmt_start = Some(i);
+                }
             }
         }
-        current.push(ch);
+        i = next_i;
     }
-    let trimmed = current.trim();
-    if !trimmed.is_empty() {
-        out.push(trimmed.to_owned());
+
+    if in_string {
+        return Err(syntax_err(src, string_start, "unterminated string literal"));
     }
-    out
+    if paren_depth != 0 {
+        return Err(syntax_err(src, open_paren_pos, "unterminated '('"));
+    }
+    if let Some(s) = stmt_start {
+        if !src[s..end].trim().is_empty() {
+            out.push((s, end));
+        }
+    }
+    Ok(out)
 }
 
-fn parse_conditions_block(raw: &str) -> Result<Vec<WorkshopExpr>, WorkshopParseError> {
+fn strip_disabled_prefix(src: &str, start: usize, end: usize) -> Option<usize> {
+    let slice = &src[start..end];
+    let kw = "disabled";
+    if slice.len() > kw.len()
+        && slice
+            .as_bytes()
+            .get(..kw.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(kw.as_bytes()))
+    {
+        let rest = &slice[kw.len()..];
+        let first = rest.chars().next()?;
+        if first.is_whitespace() {
+            let trimmed_start = start + kw.len() + (rest.len() - rest.trim_start().len());
+            let next_ch = src[trimmed_start..end].chars().next()?;
+            if !matches!(next_ch, '(' | '=' | '.') {
+                return Some(trimmed_start);
+            }
+        }
+    }
+    None
+}
+
+/// The game writes a comment as a string in front of its action or condition.
+fn skip_comment(src: &str, start: usize, end: usize) -> usize {
+    let mut parser = Parser::new_slice(src, start, end);
+    parser.skip_ws();
+    if !parser.rest().starts_with('"') || parser.parse_string().is_err() {
+        return start;
+    }
+    match parser.peek_char() {
+        Some(next) if next.is_alphabetic() => parser.pos,
+        _ => start,
+    }
+}
+
+fn parse_conditions_block(
+    src: &str,
+    start: usize,
+    end: usize,
+) -> Result<Vec<WorkshopExpr>, WorkshopParseError> {
     let mut conditions = Vec::new();
-    for stmt in split_statements(raw) {
-        let mut parser = Parser::new(&stmt);
+    for (s, e) in split_statement_spans(src, start, end)? {
+        let s = skip_comment(src, s, e);
+        if let Some(inner_start) = strip_disabled_prefix(src, s, e) {
+            let mut parser = Parser::new_slice(src, inner_start, e);
+            let _ = parser.parse_expr()?;
+            parser.skip_ws();
+            if !parser.eof() {
+                return Err(syntax_err(
+                    src,
+                    parser.pos(),
+                    "unexpected trailing tokens in condition",
+                ));
+            }
+            continue;
+        }
+        let mut parser = Parser::new_slice(src, s, e);
         conditions.push(parser.parse_expr()?);
+        parser.skip_ws();
+        if !parser.eof() {
+            return Err(syntax_err(
+                src,
+                parser.pos(),
+                "unexpected trailing tokens in condition",
+            ));
+        }
     }
     Ok(conditions)
 }
 
-fn parse_actions_block(raw: &str) -> Result<Vec<WorkshopAction>, WorkshopParseError> {
+fn parse_actions_block(
+    src: &str,
+    start: usize,
+    end: usize,
+) -> Result<Vec<WorkshopAction>, WorkshopParseError> {
     let mut actions = Vec::new();
-    for stmt in split_statements(raw) {
-        actions.push(parse_action_stmt(&stmt)?);
-    }
-    Ok(actions)
-}
-
-fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
-    // Support assignment shorthand: `Global.X = expr`, `Global.X += expr`, `Event Player.X = expr`.
-    if let Some(action) = try_parse_assignment(stmt)? {
-        return Ok(action);
-    }
-
-    let mut parser = Parser::new(stmt);
-    let name = parser.parse_workshop_name()?;
-    parser.consume_char('(')?;
-    let args = parser.parse_arg_list()?;
-    let lower = name.to_ascii_lowercase();
-
-    match lower.as_str() {
-        "set global variable" => {
-            if args.len() != 2 {
-                return Err(err(0, "Set Global Variable expects 2 arguments"));
-            }
-            let mut it = args.into_iter();
-            Ok(WorkshopAction::SetGlobalVariable {
-                name: expr_as_label(&next_arg(&mut it, 0)?),
-                value: next_arg(&mut it, 0)?,
-            })
-        }
-        "modify global variable" => {
-            if args.len() != 3 {
-                return Err(err(0, "Modify Global Variable expects 3 arguments"));
-            }
-            let mut it = args.into_iter();
-            let var_name = expr_as_label(&next_arg(&mut it, 0)?);
-            let op = parse_modify_op(&expr_as_label(&next_arg(&mut it, 0)?))?;
-            let value = next_arg(&mut it, 0)?;
-            Ok(WorkshopAction::ModifyGlobalVariable {
-                name: var_name,
-                op,
-                value,
-            })
-        }
-        "set player variable" => {
-            if args.len() != 3 {
-                return Err(err(0, "Set Player Variable expects 3 arguments"));
-            }
-            let mut it = args.into_iter();
-            Ok(WorkshopAction::SetPlayerVariable {
-                target: next_arg(&mut it, 0)?,
-                name: expr_as_label(&next_arg(&mut it, 0)?),
-                value: next_arg(&mut it, 0)?,
-            })
-        }
-        "modify player variable" => {
-            if args.len() != 4 {
-                return Err(err(0, "Modify Player Variable expects 4 arguments"));
-            }
-            let mut it = args.into_iter();
-            let target = next_arg(&mut it, 0)?;
-            let var_name = expr_as_label(&next_arg(&mut it, 0)?);
-            let op = parse_modify_op(&expr_as_label(&next_arg(&mut it, 0)?))?;
-            let value = next_arg(&mut it, 0)?;
-            Ok(WorkshopAction::ModifyPlayerVariable {
-                target,
-                name: var_name,
-                op,
-                value,
-            })
-        }
-        "teleport" => {
-            if args.len() != 2 {
-                return Err(err(0, "Teleport expects 2 arguments"));
-            }
-            let mut it = args.into_iter();
-            Ok(WorkshopAction::Teleport {
-                target: next_arg(&mut it, 0)?,
-                position: next_arg(&mut it, 0)?,
-            })
-        }
-        "apply impulse" => {
-            if args.len() < 3 {
-                return Err(err(0, "Apply Impulse expects at least 3 arguments"));
-            }
-            let mut it = args.into_iter();
-            Ok(WorkshopAction::ApplyImpulse {
-                target: next_arg(&mut it, 0)?,
-                direction: next_arg(&mut it, 0)?,
-                speed: next_arg(&mut it, 0)?,
-            })
-        }
-        "set gravity" => {
-            if args.len() != 2 {
-                return Err(err(0, "Set Gravity expects 2 arguments"));
-            }
-            let mut it = args.into_iter();
-            Ok(WorkshopAction::SetGravity {
-                target: next_arg(&mut it, 0)?,
-                percent: next_arg(&mut it, 0)?,
-            })
-        }
-        "set move speed" => {
-            if args.len() != 2 {
-                return Err(err(0, "Set Move Speed expects 2 arguments"));
-            }
-            let mut it = args.into_iter();
-            Ok(WorkshopAction::SetMoveSpeed {
-                target: next_arg(&mut it, 0)?,
-                percent: next_arg(&mut it, 0)?,
-            })
-        }
-        "damage" => {
-            if args.len() != 3 {
-                return Err(err(0, "Damage expects 3 arguments"));
-            }
-            let mut it = args.into_iter();
-            let target = next_arg(&mut it, 0)?;
-            let damager = next_arg(&mut it, 0)?;
-            let amount = next_arg(&mut it, 0)?;
-            Ok(WorkshopAction::Damage {
-                target,
-                damager: (!matches!(damager, WorkshopExpr::Null)).then_some(damager),
-                amount,
-            })
-        }
-        "heal" => {
-            if args.len() != 3 {
-                return Err(err(0, "Heal expects 3 arguments"));
-            }
-            let mut it = args.into_iter();
-            let target = next_arg(&mut it, 0)?;
-            let healer = next_arg(&mut it, 0)?;
-            let amount = next_arg(&mut it, 0)?;
-            Ok(WorkshopAction::Heal {
-                target,
-                healer: (!matches!(healer, WorkshopExpr::Null)).then_some(healer),
-                amount,
-            })
-        }
-        "kill" => {
-            if args.is_empty() {
-                return Err(err(0, "Kill expects 1 or 2 arguments"));
-            }
-            let mut it = args.into_iter();
-            let target = next_arg(&mut it, 0)?;
-            let killer = it.next().filter(|expr| !matches!(expr, WorkshopExpr::Null));
-            Ok(WorkshopAction::Kill { target, killer })
-        }
-        "respawn" => {
-            let target = args
-                .into_iter()
-                .next()
-                .ok_or_else(|| err(0, "Respawn expects 1 argument"))?;
-            Ok(WorkshopAction::Respawn { target })
-        }
-        "set status" => {
-            if args.len() < 4 {
-                return Err(err(0, "Set Status expects 4 arguments"));
-            }
-            let mut it = args.into_iter();
-            let target = next_arg(&mut it, 0)?;
-            let _assister = next_arg(&mut it, 0)?;
-            let status = expr_as_label(&next_arg(&mut it, 0)?);
-            let duration = next_arg(&mut it, 0)?;
-            Ok(WorkshopAction::SetStatus {
-                target,
-                status,
-                duration,
-            })
-        }
-        "clear status" => {
-            if args.len() != 2 {
-                return Err(err(0, "Clear Status expects 2 arguments"));
-            }
-            let mut it = args.into_iter();
-            Ok(WorkshopAction::ClearStatus {
-                target: next_arg(&mut it, 0)?,
-                status: expr_as_label(&next_arg(&mut it, 0)?),
-            })
-        }
-        "set ultimate charge" => {
-            if args.len() != 2 {
-                return Err(err(0, "Set Ultimate Charge expects 2 arguments"));
-            }
-            let mut it = args.into_iter();
-            Ok(WorkshopAction::SetUltimateCharge {
-                target: next_arg(&mut it, 0)?,
-                percent: next_arg(&mut it, 0)?,
-            })
-        }
-        "small message" => {
-            if args.len() != 2 {
-                return Err(err(0, "Small Message expects 2 arguments"));
-            }
-            let mut it = args.into_iter();
-            Ok(WorkshopAction::SmallMessage {
-                audience: next_arg(&mut it, 0)?,
-                text: next_arg(&mut it, 0)?,
-            })
-        }
-        "big message" => {
-            if args.len() != 2 {
-                return Err(err(0, "Big Message expects 2 arguments"));
-            }
-            let mut it = args.into_iter();
-            Ok(WorkshopAction::BigMessage {
-                audience: next_arg(&mut it, 0)?,
-                text: next_arg(&mut it, 0)?,
-            })
-        }
-        "abort if" => {
-            let condition = args
-                .into_iter()
-                .next()
-                .ok_or_else(|| err(0, "Abort If expects 1 argument"))?;
-            Ok(WorkshopAction::AbortIf { condition })
-        }
-        "wait" => {
-            if args.is_empty() {
-                return Err(err(0, "Wait expects 1 or 2 arguments"));
-            }
-            let mut it = args.into_iter();
-            let seconds = next_arg(&mut it, 0)?;
-            let behavior = match it
-                .next()
-                .map(|e| expr_as_label(&e).to_ascii_lowercase())
-                .as_deref()
-            {
-                Some("abort when false") => WorkshopWaitBehavior::AbortWhenFalse,
-                Some("restart when true") => WorkshopWaitBehavior::RestartWhenTrue,
-                _ => WorkshopWaitBehavior::IgnoreCondition,
-            };
-            Ok(WorkshopAction::Wait { seconds, behavior })
-        }
-        "create hud text" => {
-            if args.len() < 4 {
-                return Err(err(0, "Create HUD Text expects at least 4 arguments"));
-            }
-            let mut it = args.into_iter();
-            let visible_to = next_arg(&mut it, 0)?;
-            let header = next_arg(&mut it, 0)?;
-            let subheader = next_arg(&mut it, 0)?;
-            let text = next_arg(&mut it, 0)?;
-            let location = it
-                .next()
-                .map(|e| expr_as_label(&e))
-                .unwrap_or_else(|| "Left".into());
-            let sort_order = it.next().unwrap_or(WorkshopExpr::Number(0.0));
-            Ok(WorkshopAction::CreateHudText {
-                visible_to,
-                header,
-                subheader,
-                text,
-                location,
-                sort_order,
-            })
-        }
-        "destroy hud text" => {
-            let id = args
-                .into_iter()
-                .next()
-                .ok_or_else(|| err(0, "Destroy HUD Text expects 1 argument"))?;
-            Ok(WorkshopAction::DestroyHudText { id })
-        }
-        "destroy all hud text" => Ok(WorkshopAction::DestroyAllHudText),
-        "chase global variable over time" | "chase global variable at rate" => {
-            if args.len() < 3 {
-                return Err(err(0, "Chase Global Variable expects at least 3 arguments"));
-            }
-            let mut it = args.into_iter();
-            let name = expr_as_label(&next_arg(&mut it, 0)?);
-            let destination = next_arg(&mut it, 0)?;
-            let rate_or_duration = next_arg(&mut it, 0)?;
-            Ok(WorkshopAction::ChaseGlobalVariable {
-                name,
-                destination,
-                rate_or_duration,
-                over_time: lower.ends_with("over time"),
-            })
-        }
-        "stop chasing global variable" => {
-            let name = args
-                .into_iter()
-                .next()
-                .ok_or_else(|| err(0, "Stop Chasing Global Variable expects 1 argument"))?;
-            Ok(WorkshopAction::StopChasingGlobalVariable {
-                name: expr_as_label(&name),
-            })
-        }
-        "chase player variable over time" | "chase player variable at rate" => {
-            if args.len() < 4 {
-                return Err(err(0, "Chase Player Variable expects at least 4 arguments"));
-            }
-            let mut it = args.into_iter();
-            let target = next_arg(&mut it, 0)?;
-            let name = expr_as_label(&next_arg(&mut it, 0)?);
-            let destination = next_arg(&mut it, 0)?;
-            let rate_or_duration = next_arg(&mut it, 0)?;
-            Ok(WorkshopAction::ChasePlayerVariable {
-                target,
-                name,
-                destination,
-                rate_or_duration,
-                over_time: lower.ends_with("over time"),
-            })
-        }
-        "stop chasing player variable" => {
-            if args.len() != 2 {
-                return Err(err(0, "Stop Chasing Player Variable expects 2 arguments"));
-            }
-            let mut it = args.into_iter();
-            let target = next_arg(&mut it, 0)?;
-            let name = expr_as_label(&next_arg(&mut it, 0)?);
-            Ok(WorkshopAction::StopChasingPlayerVariable { target, name })
-        }
-        other => Err(err(0, format!("unsupported workshop action '{other}'"))),
-    }
-}
-
-fn next_arg(
-    it: &mut std::vec::IntoIter<WorkshopExpr>,
-    pos: usize,
-) -> Result<WorkshopExpr, WorkshopParseError> {
-    it.next()
-        .ok_or_else(|| err(pos, "missing workshop argument"))
-}
-
-fn try_parse_assignment(stmt: &str) -> Result<Option<WorkshopAction>, WorkshopParseError> {
-    let mut in_string = false;
-    let mut paren_depth = 0usize;
-    let bytes = stmt.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'"' {
-            in_string = !in_string;
-            i += 1;
+    for (s, e) in split_statement_spans(src, start, end)? {
+        let s = skip_comment(src, s, e);
+        if let Some(inner_start) = strip_disabled_prefix(src, s, e) {
+            let _ = parse_action_stmt(src, inner_start, e)?;
             continue;
         }
-        if !in_string {
-            match b {
-                b'(' => paren_depth += 1,
-                b')' => paren_depth = paren_depth.saturating_sub(1),
-                b'+' | b'-' | b'*' | b'/'
-                    if paren_depth == 0 && bytes.get(i + 1) == Some(&b'=') =>
-                {
-                    let lhs = stmt[..i].trim();
-                    let rhs = stmt[i + 2..].trim();
-                    let op = match b {
-                        b'+' => WorkshopModifyOp::Add,
-                        b'-' => WorkshopModifyOp::Subtract,
-                        b'*' => WorkshopModifyOp::Multiply,
-                        _ => WorkshopModifyOp::Divide,
-                    };
-                    let mut rhs_parser = Parser::new(rhs);
-                    let value = rhs_parser.parse_expr()?;
-                    let mut lhs_parser = Parser::new(lhs);
-                    let target_expr = lhs_parser.parse_expr()?;
-                    return match target_expr {
-                        WorkshopExpr::GlobalVar(name) => {
-                            Ok(Some(WorkshopAction::ModifyGlobalVariable {
-                                name,
-                                op,
-                                value,
-                            }))
-                        }
-                        WorkshopExpr::PlayerVar { target, name } => {
-                            Ok(Some(WorkshopAction::ModifyPlayerVariable {
-                                target: *target,
-                                name,
-                                op,
-                                value,
-                            }))
-                        }
-                        _ => Err(err(i, "invalid assignment target")),
-                    };
-                }
-                b'=' if paren_depth == 0
-                    && bytes.get(i + 1) != Some(&b'=')
-                    && (i == 0 || !matches!(bytes[i - 1], b'!' | b'<' | b'>' | b'=')) =>
-                {
-                    let lhs = stmt[..i].trim();
-                    let rhs = stmt[i + 1..].trim();
-                    let mut rhs_parser = Parser::new(rhs);
-                    let value = rhs_parser.parse_expr()?;
-                    let mut lhs_parser = Parser::new(lhs);
-                    let target_expr = lhs_parser.parse_expr()?;
-                    return match target_expr {
-                        WorkshopExpr::GlobalVar(name) => {
-                            Ok(Some(WorkshopAction::SetGlobalVariable { name, value }))
-                        }
-                        WorkshopExpr::PlayerVar { target, name } => {
-                            Ok(Some(WorkshopAction::SetPlayerVariable {
-                                target: *target,
-                                name,
-                                value,
-                            }))
-                        }
-                        _ => Err(err(i, "invalid assignment target")),
-                    };
-                }
-                _ => {}
-            }
-        }
-        i += 1;
+        actions.push(parse_action_stmt(src, s, e)?);
     }
-    Ok(None)
-}
-
-fn parse_modify_op(label: &str) -> Result<WorkshopModifyOp, WorkshopParseError> {
-    match label.to_ascii_lowercase().as_str() {
-        "add" => Ok(WorkshopModifyOp::Add),
-        "subtract" => Ok(WorkshopModifyOp::Subtract),
-        "multiply" => Ok(WorkshopModifyOp::Multiply),
-        "divide" => Ok(WorkshopModifyOp::Divide),
-        "min" => Ok(WorkshopModifyOp::Min),
-        "max" => Ok(WorkshopModifyOp::Max),
-        "append to array" => Ok(WorkshopModifyOp::AppendToArray),
-        "remove from array by value" => Ok(WorkshopModifyOp::RemoveFromArrayByValue),
-        "remove from array by index" => Ok(WorkshopModifyOp::RemoveFromArrayByIndex),
-        other => Err(err(0, format!("unsupported modify operation '{other}'"))),
-    }
+    Ok(actions)
 }

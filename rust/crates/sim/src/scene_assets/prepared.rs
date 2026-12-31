@@ -443,7 +443,6 @@ impl PreparedScene {
         Arc::clone(&self.heroes)
     }
 
-    #[cfg(feature = "lua-mods")]
     pub fn combat_rays_arc(&self) -> Arc<CollisionScene> {
         Arc::clone(&self.combat_rays)
     }
@@ -958,10 +957,12 @@ impl PreparedScene {
         let mut rejoin_budget = 1usize;
         self.simulation.for_each_body_mut(|bot| {
             let combat_motion = bot.has_combat_motion();
-            if let Some(contacts) = contacts
-                .as_ref()
-                .filter(|_| bot.patrol_active() || combat_motion || bot.has_anchor_return())
-            {
+            if let Some(contacts) = contacts.as_ref().filter(|_| {
+                bot.patrol_active()
+                    || combat_motion
+                    || bot.has_anchor_return()
+                    || bot.has_workshop_control()
+            }) {
                 contacts.stage_bot(bot, tick);
             }
             let category = mover_category(map, bot.spawn.team);

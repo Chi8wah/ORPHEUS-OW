@@ -175,6 +175,7 @@ fn handle_matchmake_cancel(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Resu
     ReqCustomGameLastSettingsPart
 )]
 #[recv(ReqCustomGameMovePlayer, ReqCustomGameRoomAction, ReqCustomGameRename)]
+#[recv(ReqCustomGameImportCode)]
 fn handle_custom_game(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
     if m.1 == orpheus_lobby::lobby_leaving::REQ_LEAVE_MATCH_LOBBY
         && super::social_handlers::handle_non_custom_leave_lobby(ctx, m)?

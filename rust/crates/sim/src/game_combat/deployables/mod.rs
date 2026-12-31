@@ -180,6 +180,17 @@ pub(super) fn classify_pet_role(
     }
 }
 
+impl BarrierProbeEntry {
+    pub(in crate::game_combat) fn team(&self) -> u8 {
+        self.team
+    }
+
+    /// Shields and walls, not turrets, mines or other things that merely take damage.
+    pub(in crate::game_combat) fn blocks_sight(&self) -> bool {
+        self.attached_barrier || self.solid_wall
+    }
+}
+
 #[derive(bevy_ecs::component::Component)]
 pub(crate) struct RoomPet {
     pub(super) owner: u32,

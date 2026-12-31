@@ -6,6 +6,7 @@ mod death_hud;
 mod lifecycle;
 mod owner_walk;
 mod shots;
+mod weapon_clip;
 
 #[cfg(test)]
 mod tests;

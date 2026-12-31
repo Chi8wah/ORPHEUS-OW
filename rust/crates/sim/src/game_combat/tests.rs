@@ -134,6 +134,10 @@ fn check_spatial_candidates_frame(free_for_all: bool) {
     assert_eq!(next_facts[&dying_bot].team, bot_team);
     assert!(!next_facts.contains_key(&player.entity));
     assert!(initial.entity_facts().unwrap()[&dying_bot].alive);
+    // A shot can land after its shooter died, and the victim's script asks who controlled it.
+    assert_eq!(next.actor_controller(dying_bot), None);
+    assert_eq!(next.last_controller(dying_bot), Some(0));
+    assert_eq!(next.actor_owner(dying_bot), Some(0));
 }
 
 mod aim_samples;

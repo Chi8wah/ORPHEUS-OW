@@ -7,6 +7,17 @@ use crate::{
     static_ray::{SurfaceHit, Vec3, along},
 };
 
+/// Walkable floor at one spot, between two heights.
+pub(crate) fn floor_between(
+    ground: &CollisionScene,
+    x: f64,
+    z: f64,
+    top: f64,
+    bottom: f64,
+) -> Option<f64> {
+    ground_height(ground.triangles(), MOVER_CATEGORY)(x, z, top, bottom)
+}
+
 /// Map queries used by bot simulation without borrowing its entity storage.
 pub struct BotQueries<'a> {
     free_for_all: bool,
@@ -73,6 +84,16 @@ impl<'a> BotQueries<'a> {
 
     pub(crate) fn ground_triangles(&self) -> &TriangleIndex {
         self.ground.triangles()
+    }
+
+    pub(crate) fn floor_below(&self, position: [f64; 3]) -> Option<f64> {
+        let probe = ground_height(self.ground.triangles(), MOVER_CATEGORY);
+        probe(
+            position[0],
+            position[2],
+            position[1] + 0.5,
+            position[1] - 200.0,
+        )
     }
 
     pub fn free_for_all(&self) -> bool {

@@ -577,6 +577,27 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         Ok(())
     }
 
+    /// Give a weapon `ammo` rounds. The rounds a running volley still fires come off
+    /// them, and the count left at its end is always sent: the client keeps its own.
+    pub(in crate::script_init) fn set_clip_ammo(
+        &mut self,
+        instance: u16,
+        variable: u32,
+        ammo: i64,
+    ) -> Result<(), InitFault> {
+        let key = VarKey::Instance(instance, variable);
+        let old = self.machine.value(key, None);
+        let now_ms = self.machine.now_ms;
+        let permit_shots = self.machine.permit_weapon_shots;
+        for volley in self.machine.volleys.values_mut() {
+            if volley.outputs[0] == Some(key) {
+                volley.ammo0 += ammo - volley.ammo_at(now_ms, permit_shots);
+            }
+        }
+        self.set_base(key, Value::Integer(ammo));
+        self.notify_value(key, &old, None)
+    }
+
     pub(in crate::script_init) fn volley_presentation(
         &self,
         key: StateKey,

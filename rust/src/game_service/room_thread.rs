@@ -155,6 +155,10 @@ pub(super) enum RoomCommand {
         generation: u64,
         reply: mpsc::SyncSender<bool>,
     },
+    #[cfg(feature = "inspector")]
+    WorkshopHud {
+        reply: mpsc::SyncSender<Vec<u8>>,
+    },
     #[cfg(any(test, feature = "inspector"))]
     DebugSnapshot {
         control_enabled: bool,
@@ -1107,6 +1111,11 @@ impl ResidentRoom {
                         .scene
                         .simulation_mut()
                         .set_workshop_heroes(workshop_heroes);
+                    let workshop_rays = world.scene.combat_rays_arc();
+                    world
+                        .scene
+                        .simulation_mut()
+                        .set_workshop_rays(workshop_rays);
                     world
                         .scene
                         .simulation_mut()
@@ -1211,6 +1220,18 @@ impl ResidentRoom {
                     false
                 };
                 if reply.send(swapped).is_err() { /* receiver disconnected */ }
+            }
+            #[cfg(feature = "inspector")]
+            RoomCommand::WorkshopHud { reply } => {
+                let id = self.id;
+                if let Some(world) = &self.room.world {
+                    let overlay = world.scene.simulation().workshop_hud();
+                    if reply
+                        .try_send(super::workshop_hud_json(Some(id), &overlay))
+                        .is_err()
+                    { /* another room answered first, or nobody waits */
+                    }
+                }
             }
             #[cfg(any(test, feature = "inspector"))]
             RoomCommand::DebugSnapshot {

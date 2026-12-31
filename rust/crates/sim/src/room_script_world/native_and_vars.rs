@@ -219,6 +219,12 @@ impl RoomScriptWorld<'_> {
                         crate::schema::classes::NATIVE_PLAYER_METADATA if sub.owner == 0 => {
                             return Some(Value::Null);
                         }
+                        // Room bots have none, like the authored NPCs; their death handler asks.
+                        crate::schema::classes::NATIVE_MODE_ENTITY
+                            if sub.owner == 0 && native_shape(config, class, None) =>
+                        {
+                            return Some(Value::Entity(0));
+                        }
                         crate::schema::classes::NATIVE_ACTOR_GROUNDED
                             if sub.owner == 0
                                 && (crate::script_expr::is_zeroed_owner_selector(config)
@@ -558,7 +564,7 @@ impl RoomScriptWorld<'_> {
                     {
                         Some(0)
                     } else {
-                        frame.actor_controller(entity)
+                        frame.last_controller(entity)
                     }
                 }
                 EntityRelation::PossessedBody => self.spatial_frame()?.controller_body(entity),
@@ -606,7 +612,7 @@ impl RoomScriptWorld<'_> {
                 {
                     Some(0)
                 } else {
-                    frame.actor_controller(entity)
+                    frame.last_controller(entity)
                 }
             }
             EntityRelation::AiControlEntity if entity == sub.entity => Some(0),

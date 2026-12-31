@@ -30,6 +30,7 @@ pub enum Crcode {
     GroupFinder = 0x9529_f0ed,
     LeaderboardOut = 0x1f8a_43dd,
     StoreQuery = 0x5217_e4cd,
+    WorkshopCodes = 0x1ca9_b786,
 }
 
 #[cfg(debug_assertions)]
@@ -87,6 +88,7 @@ pub enum Opcode {
     ReqCustomGameMovePlayer = make_opcode(Crcode::Game, 24017),
     ReqCustomGameRoomAction = make_opcode(Crcode::Game, 24018),
     ReqCustomGameRename = make_opcode(Crcode::Game, 24019),
+    ReqCustomGameImportCode = make_opcode(Crcode::WorkshopCodes, 40809),
 
     ReqArcade = make_opcode(Crcode::MatchMake, 44100),
     ReqQueueCancel = make_opcode(Crcode::MatchMake, 44101),

@@ -115,6 +115,12 @@ impl RoomSimulation {
         self.config().environment.player_respawn_delay(mode)
     }
 
+    /// `delay` cut to the limit a Workshop program set for this player.
+    pub fn limited_respawn_delay(&self, owner: u32, delay: Duration) -> Duration {
+        let limits = &self.services().workshop_state.respawn_limits;
+        limits.get(&owner).map_or(delay, |&limit| delay.min(limit))
+    }
+
     pub(crate) fn player_position(&self, wire: u32) -> Option<[f64; 3]> {
         let &entity = self.actors_index().players_by_wire.get(&wire)?;
         let state = self.world.get::<PlayerBodyState>(entity)?;
@@ -149,10 +155,12 @@ impl RoomSimulation {
         if !self.world.contains_resource::<RoomMembership>() {
             return Ok(());
         }
+        // The whole Workshop Chamber is a spawn room in Skirmish; healing there would undo all
+        // damage a Workshop mode deals. Without a mode the map heals as usual.
+        let healing_allowed = !self.has_workshop_program()
+            || self.config().map_guid != Some(crate::game_content::WORKSHOP_CHAMBER_MAP);
         #[cfg(any(test, feature = "test-support"))]
-        let healing_allowed = !self.config().disable_practice_spawn_heal;
-        #[cfg(not(any(test, feature = "test-support")))]
-        let healing_allowed = true;
+        let healing_allowed = healing_allowed && !self.config().disable_practice_spawn_heal;
         let facts = self
             .pvp_objective()
             .map_or(crate::room_membership::ModeFacts::default(), |round| {

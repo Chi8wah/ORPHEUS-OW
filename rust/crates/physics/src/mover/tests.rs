@@ -925,6 +925,10 @@ fn scripted_relocation_and_teleport_require_a_clear_destination() {
             assert_eq!(mover.has_pending_script_motion(), frame == 1);
             assert_eq!(mover.scripted_motion_at(frame), frame == 3);
             assert_eq!(
+                mover.pose.flags & crate::mover_posture::TELEPORTED != 0,
+                frame >= 3 && matches!(motion, ScriptedMotion::Teleport(_))
+            );
+            assert_eq!(
                 mover.pose.position,
                 if frame < 3 { [0.0; 3] } else { destination }
             );

@@ -527,6 +527,7 @@ fn dead_and_retired_bodies_answer_foreign_variable_reads() {
                     wire,
                     super::super::DeadCombatBody {
                         position: [0.0; 3],
+                        controller: None,
                         script_state: if state == "dead" {
                             running(value)
                         } else {

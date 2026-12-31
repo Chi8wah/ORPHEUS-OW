@@ -25,6 +25,7 @@ mod queue_handlers;
 mod router;
 mod social;
 mod social_handlers;
+mod workshop_scripts;
 
 use custom_rooms::{CustomRooms, RoomEvent, RoomPeer};
 use orpheus_lobby::published_events::PublishedEvents;
@@ -37,7 +38,7 @@ use crate::{
     bnet_session_key::session_key,
     catalog::ItemDb,
     collection::Collection,
-    game_content::{GameMap, MapCatalog},
+    game_content::MapCatalog,
     game_service::{AiPolicyStatus, AiReloadReport, GameService},
     jam_codec::{Fields, Schemas, Value},
     lobby_arcade::Arcade,
@@ -250,15 +251,8 @@ impl Server {
             assets.enable_contact_trace();
         }
         let maps = MapCatalog::load(data.join("game_maps_174.json"))?;
-        let practice_map = maps
-            .game_map(
-                crate::game_content::PRACTICE_RANGE_MAP,
-                crate::game_content::PRACTICE_RANGE_MODE,
-                "Practice Range",
-                false,
-                &[1, 0],
-            )
-            .unwrap_or_else(GameMap::practice_range);
+        let workshop_names = Arc::new(workshop_scripts::load_names(&data)?);
+        let practice_map = maps.practice_launch_map();
         let scene = assets.prepare(practice_map)?;
         if !scene.movement_ready() {
             return Err(io::Error::new(
@@ -352,15 +346,16 @@ impl Server {
             })
             .transpose()?;
         if let Some(path) = &config.workshop_script {
-            let source = fs::read_to_string(path)?;
-            let program = orpheus_workshop::parse_workshop(&source)
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+            let program = workshop_scripts::read_script(path, &workshop_names)?;
             orpheus_core::log_info!(
                 "workshop",
                 "loaded {} ({} rules)",
                 path.display(),
                 program.rules.len()
             );
+            if let Some(summary) = program.unknown_summary_line() {
+                orpheus_core::log_warn!("workshop", "{summary}");
+            }
             game.set_workshop_program(Arc::new(program))?;
         }
         #[cfg(feature = "lua-mods")]
@@ -439,6 +434,8 @@ impl Server {
                 dump_repro: Some(Box::new(move |note| repro_worker.debug_dump_repro(note))),
                 ..InspectorOptions::default()
             };
+            let hud_worker = Arc::clone(&game);
+            options.workshop_hud = Some(Box::new(move || hud_worker.workshop_hud()));
             if config.gm_events {
                 let publication = Arc::clone(&published_events);
                 options.event_publication = Some(Box::new(move |event| match event {
@@ -449,7 +446,10 @@ impl Server {
             if config.debug_control {
                 let control_worker = Arc::clone(&game);
                 let console_game = Arc::clone(&game);
-                let console_workshop = config.workshop_script.clone();
+                let console_workshop = config
+                    .workshop_script
+                    .clone()
+                    .map(|path| (path, Arc::clone(&workshop_names)));
                 #[cfg(feature = "lua-mods")]
                 let console_mods = mod_host.clone();
                 let control: ControlHandler =
@@ -500,6 +500,7 @@ impl Server {
             extra_skins,
             assets,
             maps,
+            workshop_names,
             first_scene: Mutex::new(Some(scene)),
             accounts,
             local,
@@ -744,6 +745,7 @@ struct Lobby {
     extra_skins: Vec<u64>,
     assets: SceneAssets,
     maps: MapCatalog,
+    workshop_names: Arc<orpheus_workshop::ScriptNames>,
     first_scene: Mutex<Option<PreparedScene>>,
     accounts: Arc<Accounts>,
     local: Arc<Account>,

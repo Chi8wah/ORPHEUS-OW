@@ -88,6 +88,8 @@ pub struct PlayerBodyState {
     pub last_buttons: u32,
     pub pending_pressed_buttons: u32,
     pub pending_released_buttons: u32,
+    pub(crate) workshop_grounded_jump: bool,
+    pub(crate) workshop_grounded_jump_buttons: u32,
     #[cfg(feature = "lua-mods")]
     pub pending_mod_buttons: u32,
     pub(super) recent_hit_feedback: std::collections::VecDeque<(u32, u32, bool, bool)>,
@@ -141,11 +143,42 @@ impl PlayerBodyState {
             last_buttons: 0,
             pending_pressed_buttons: 0,
             pending_released_buttons: 0,
+            workshop_grounded_jump: false,
+            workshop_grounded_jump_buttons: 0,
             #[cfg(feature = "lua-mods")]
             pending_mod_buttons: 0,
             recent_hit_feedback: std::collections::VecDeque::new(),
             used_ultimate_station: false,
         }
+    }
+
+    /// Record button edges and grounded jump takeoff state from a stepped pose.
+    pub(crate) fn record_posed_command(
+        &mut self,
+        buttons: u32,
+        pose_flags: u32,
+        air_ticks: u32,
+    ) -> (u32, u32) {
+        let pressed = buttons & !self.last_buttons;
+        let released = self.last_buttons & !buttons;
+        self.last_buttons = buttons;
+        self.pending_pressed_buttons |= pressed;
+        self.pending_released_buttons |= released;
+        // Mover::step_pose sets JUMPED (part of IN_AIR) with air_ticks == 0 on
+        // the takeoff pose itself, before step_workshop_tick snapshots grounded.
+        if pose_flags & crate::mover_posture::JUMPED != 0
+            && air_ticks == 0
+            && buttons & crate::commands::JUMP != 0
+        {
+            self.workshop_grounded_jump = true;
+            self.workshop_grounded_jump_buttons |= buttons;
+        }
+        (pressed, released)
+    }
+
+    pub(crate) fn clear_workshop_grounded_jump(&mut self) {
+        self.workshop_grounded_jump = false;
+        self.workshop_grounded_jump_buttons = 0;
     }
 
     pub fn sample_observer_clock(&mut self, room_tick: u32) {

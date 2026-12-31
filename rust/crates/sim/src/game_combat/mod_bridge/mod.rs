@@ -523,6 +523,15 @@ impl RoomSimulation {
                 .get(&wire)
                 .copied()
                 .map_or(base_speed, |s| s * time_scale);
+            // The Workshop's own percentages apply on top of the Lua rules.
+            let owner = self
+                .world
+                .get::<PlayerBodyState>(entity)
+                .map_or(wire, |state| state.owner);
+            let workshop = &self.services().workshop_state;
+            let gravity = gravity * workshop.player_gravity_scales.get(&owner).unwrap_or(&1.0);
+            // TODO: `Set Move Speed` for players. A speed scale other than 1 in the movement record
+            // makes the client drop the connection, so the wire field has to be fixed first.
             let mut scale_diag = None;
             if let Some(mut state) = self.world.get_mut::<PlayerBodyState>(entity) {
                 if let Err(err) = state.mover.set_mod_scales(gravity, speed) {

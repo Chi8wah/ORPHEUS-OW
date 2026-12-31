@@ -355,7 +355,7 @@ pub fn verify_12p_network_stress() {
 /// `GLB-FIVE-POOLS-01`: Real `RoomSimulation` breakable reset and bounded 5 KB repro snapshot contract.
 pub fn verify_global_five_pools_and_anti_heal() {
     let mut room = RoomSimulation::new(Vec::new()).expect("construct room simulation");
-    room.set_map_guid(0x0800_0000_0000_0001);
+    room.set_map(0x0800_0000_0000_0001, "");
     room.record_repro_input(ReproInputSample {
         tick: 12,
         entity: 0xA000_0101,

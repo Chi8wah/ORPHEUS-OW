@@ -4,19 +4,38 @@
 //! strictly after Layer 1 ECS/StateScript and strictly before Layer 3 Lua Super-Mods.
 //! Emits pure-data `WorkshopEffect` commands so room simulation remains decoupled.
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize};
 
-use crate::ast::{
-    WorkshopAction, WorkshopBinOp, WorkshopEventKind, WorkshopExpr, WorkshopModifyOp,
-    WorkshopProgram, WorkshopRule, WorkshopTeamFilter, WorkshopUnaryOp, WorkshopWaitBehavior,
+use crate::{
+    ast::{
+        WorkshopAction, WorkshopBinOp, WorkshopEventKind, WorkshopExpr, WorkshopModifyOp,
+        WorkshopProgram, WorkshopRule, WorkshopTeamFilter, WorkshopUnaryOp, WorkshopWaitBehavior,
+    },
+    bot_control::{ActiveFacing, ActiveThrottle},
+    control_flow::{BlockTable, ExecFrame, FlowOutcome},
+    math::arithmetic,
+    values::{DEFAULT_WORKSHOP_SEED, WorkshopRng},
 };
 
-const TICKS_PER_SECOND: f64 = 62.5;
-const MAX_ACTIONS_PER_STEP: usize = 256;
-const MAX_ARRAY_LEN: usize = 256;
+pub use crate::world::{
+    WorkshopEffect, WorkshopEvent, WorkshopGround, WorkshopPlayerState, WorkshopSight,
+    WorkshopSightBarriers, WorkshopWorldSnapshot,
+};
+
+pub(crate) const TICKS_PER_SECOND: f64 = 62.5;
+const MAX_ACTIONS_PER_RULE_EXEC: usize = 2048;
+const MAX_CALL_DEPTH: usize = 32;
+pub(crate) const MAX_ACTIONS_PER_STEP: usize = 16_384;
+pub(crate) const MAX_ARRAY_LEN: usize = 256;
 const MAX_HUD_TEXTS: usize = 128;
+const MAX_STARTED_RULES: usize = 1024;
+/// Values one variable may hold, nested arrays included.
+const MAX_NESTED_VALUES: usize = 16_384;
 
 /// Runtime value stored in OW1 Workshop global/player variables and expression stacks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -65,6 +84,15 @@ impl WorkshopValue {
         }
     }
 
+    /// Extracts one or more player entity IDs from a single entity or an array of entities.
+    pub fn as_entities(&self) -> Vec<u32> {
+        match self {
+            Self::Entity(e) if *e != 0 => vec![*e],
+            Self::Array(items) => items.iter().filter_map(Self::as_entity).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn as_array(&self) -> Vec<WorkshopValue> {
         match self {
             Self::Array(items) => items.clone(),
@@ -96,114 +124,6 @@ impl WorkshopValue {
     }
 }
 
-/// Read-only snapshot of a player passed into the Workshop VM on each tick/event.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct WorkshopPlayerState {
-    pub entity: u32,
-    pub team: u8,
-    pub hero_name: String,
-    pub position: [f64; 3],
-    pub velocity: [f64; 3],
-    pub health: f64,
-    pub max_health: f64,
-    pub ult_charge: f64,
-    pub alive: bool,
-    pub grounded: bool,
-    pub crouching: bool,
-    pub held_buttons: u32,
-    pub statuses: Vec<String>,
-}
-
-/// Snapshot of room state passed into the Workshop VM.
-#[derive(Clone, Debug, Default)]
-pub struct WorkshopWorldSnapshot {
-    pub tick: u32,
-    pub players: Vec<WorkshopPlayerState>,
-}
-
-impl WorkshopWorldSnapshot {
-    fn player(&self, entity: u32) -> Option<&WorkshopPlayerState> {
-        self.players.iter().find(|p| p.entity == entity)
-    }
-}
-
-/// Event payload for discrete OW1 Workshop triggers.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct WorkshopEvent {
-    pub kind: WorkshopEventKind,
-    pub event_player: Option<u32>,
-    pub attacker: Option<u32>,
-    pub victim: Option<u32>,
-    pub healer: Option<u32>,
-    pub damage: f64,
-}
-
-/// Pure-data effect emitted by the Workshop VM for `RoomSimulation` (Layer 2) to apply.
-#[derive(Clone, Debug, PartialEq)]
-pub enum WorkshopEffect {
-    Teleport {
-        entity: u32,
-        position: [f64; 3],
-    },
-    ApplyImpulse {
-        entity: u32,
-        velocity: [f64; 3],
-    },
-    SetGravityPercent {
-        entity: u32,
-        percent: f64,
-    },
-    SetMoveSpeedPercent {
-        entity: u32,
-        percent: f64,
-    },
-    Damage {
-        target: u32,
-        attacker: Option<u32>,
-        amount: f64,
-    },
-    Heal {
-        target: u32,
-        healer: Option<u32>,
-        amount: f64,
-    },
-    Kill {
-        target: u32,
-        killer: Option<u32>,
-    },
-    Respawn {
-        entity: u32,
-    },
-    SetStatus {
-        entity: u32,
-        status: String,
-        duration: f64,
-    },
-    ClearStatus {
-        entity: u32,
-        status: String,
-    },
-    SetUltimateCharge {
-        entity: u32,
-        percent: f64,
-    },
-    SmallMessage {
-        audience: Option<u32>,
-        text: String,
-    },
-    BigMessage {
-        audience: Option<u32>,
-        text: String,
-    },
-    CreateHudText {
-        hud: WorkshopHudText,
-    },
-    DestroyHudText {
-        id: u32,
-    },
-    DestroyAllHudText,
-}
-
 /// Active Workshop HUD Text entry created via `Create HUD Text`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkshopHudText {
@@ -217,22 +137,51 @@ pub struct WorkshopHudText {
 }
 
 #[derive(Clone, Debug)]
-struct ActiveChase {
+pub(crate) struct ActiveChase {
     destination: f64,
     rate_per_sec: f64,
 }
 
 #[derive(Clone, Debug)]
-struct SuspendedRule {
-    rule_index: usize,
-    event_player: Option<u32>,
-    attacker: Option<u32>,
-    victim: Option<u32>,
-    healer: Option<u32>,
+pub(crate) struct SuspendedRule {
+    pub(crate) event_player: Option<u32>,
+    pub(crate) attacker: Option<u32>,
+    pub(crate) victim: Option<u32>,
+    pub(crate) healer: Option<u32>,
+    pub(crate) critical: bool,
     damage: f64,
-    next_action: usize,
+    pub(crate) at: RuleCursor,
+    /// Rules waiting for this subroutine, the outermost first.
+    pub(crate) callers: Vec<RuleCursor>,
     resume_tick: u32,
     behavior: WorkshopWaitBehavior,
+    /// Wakes the rule early once this holds.
+    wait_until: Option<WorkshopExpr>,
+}
+
+/// A place in a rule's action list.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RuleCursor {
+    rule_index: usize,
+    next_action: usize,
+    pub(crate) frames: Vec<ExecFrame>,
+}
+
+impl RuleCursor {
+    fn start(rule_index: usize) -> Self {
+        Self {
+            rule_index,
+            next_action: 0,
+            frames: Vec::new(),
+        }
+    }
+}
+
+/// Why an action list stopped.
+enum RuleStop {
+    Finished,
+    Waiting(SuspendedRule),
+    Calling { callee: usize, back: RuleCursor },
 }
 
 /// Diagnostic summary of the active Layer 2 OW1 Workshop VM (for Web 3D Inspector).
@@ -250,36 +199,81 @@ pub struct WorkshopStatus {
 #[derive(Clone, Debug)]
 pub struct WorkshopVm {
     program: WorkshopProgram,
-    global_vars: BTreeMap<String, WorkshopValue>,
-    player_vars: HashMap<u32, BTreeMap<String, WorkshopValue>>,
+    /// The program's rules with their block tables, shared so a tick copies nothing.
+    rules: Arc<Vec<(WorkshopRule, BlockTable)>>,
+    pub(crate) global_vars: BTreeMap<String, WorkshopValue>,
+    pub(crate) player_vars: HashMap<u32, BTreeMap<String, WorkshopValue>>,
     /// Edge-triggered condition memory for `Ongoing - Global` / `Ongoing - Each Player` rules.
-    ongoing_latched: HashMap<(usize, u32), bool>,
-    suspended: Vec<SuspendedRule>,
+    pub(crate) ongoing_latched: HashMap<(usize, u32), bool>,
+    pub(crate) suspended: Vec<SuspendedRule>,
+    /// Rules this tick has yet to look at, last one first.
+    resuming: Vec<SuspendedRule>,
     hud_texts: BTreeMap<u32, WorkshopHudText>,
-    next_hud_id: u32,
+    pub(crate) hud_sources: BTreeMap<u32, crate::hud::HudSource>,
+    pub(crate) hud_views: Vec<crate::hud::WorkshopHudView>,
+    pub(crate) mark_sources: BTreeMap<u32, crate::marks::MarkSource>,
+    pub(crate) mark_views: Vec<crate::marks::WorkshopMarkView>,
+    pub(crate) eye_view: Option<crate::marks::WorkshopEyeView>,
     last_text_id: u32,
     global_chases: BTreeMap<String, ActiveChase>,
-    player_chases: HashMap<(u32, String), ActiveChase>,
+    pub(crate) player_chases: HashMap<(u32, String), ActiveChase>,
+    pub(crate) active_facings: BTreeMap<u32, ActiveFacing>,
+    pub(crate) active_throttles: BTreeMap<u32, ActiveThrottle>,
+    pub(crate) rng: WorkshopRng,
+    pub(crate) last_step_actions: usize,
+    pub setting_overrides: BTreeMap<String, f64>,
+    pub(crate) last_created_entity: u32,
+    pub(crate) created_entities: BTreeMap<u32, (String, Vec<WorkshopValue>)>,
+    next_entity_id: u32,
 }
 
 impl WorkshopVm {
     pub fn new(program: WorkshopProgram) -> Self {
+        Self::with_seed(program, DEFAULT_WORKSHOP_SEED)
+    }
+
+    pub fn with_seed(program: WorkshopProgram, seed: u64) -> Self {
+        let rules = program
+            .rules
+            .iter()
+            .map(|rule| (rule.clone(), BlockTable::build(&rule.actions)))
+            .collect();
         Self {
             program,
+            rules: Arc::new(rules),
             global_vars: BTreeMap::new(),
             player_vars: HashMap::new(),
             ongoing_latched: HashMap::new(),
             suspended: Vec::new(),
+            resuming: Vec::new(),
             hud_texts: BTreeMap::new(),
-            next_hud_id: 1,
+            hud_sources: BTreeMap::new(),
+            hud_views: Vec::new(),
+            mark_sources: BTreeMap::new(),
+            mark_views: Vec::new(),
+            eye_view: None,
             last_text_id: 0,
             global_chases: BTreeMap::new(),
             player_chases: HashMap::new(),
+            active_facings: BTreeMap::new(),
+            active_throttles: BTreeMap::new(),
+            rng: WorkshopRng::new(seed),
+            last_step_actions: 0,
+            setting_overrides: BTreeMap::new(),
+            last_created_entity: 0,
+            created_entities: BTreeMap::new(),
+            next_entity_id: 1,
         }
     }
 
     pub fn program(&self) -> &WorkshopProgram {
         &self.program
+    }
+
+    /// Set a Workshop setting override by category and name.
+    pub fn set_setting_override(&mut self, category: &str, name: &str, value: f64) {
+        self.setting_overrides
+            .insert(format!("{category}/{name}").to_ascii_lowercase(), value);
     }
 
     pub fn global_var(&self, name: &str) -> Option<&WorkshopValue> {
@@ -364,10 +358,13 @@ impl WorkshopVm {
         let mut remaining_budget = MAX_ACTIONS_PER_STEP;
 
         // 1. Resume suspended Wait() rules whose resume_tick has arrived.
-        let mut still_waiting = Vec::new();
-        let suspended = std::mem::take(&mut self.suspended);
-        for task in suspended {
-            let Some(rule) = self.program.rules.get(task.rule_index).cloned() else {
+        self.resuming = std::mem::take(&mut self.suspended);
+        self.resuming.reverse();
+        let rules = Arc::clone(&self.rules);
+        while let Some(task) = self.resuming.pop() {
+            // A subroutine waits under the conditions of the rule that called it.
+            let root = task.callers.first().unwrap_or(&task.at).rule_index;
+            let Some((rule, _)) = rules.get(root) else {
                 continue;
             };
             let ctx = EvalContext {
@@ -376,34 +373,38 @@ impl WorkshopVm {
                 attacker: task.attacker,
                 victim: task.victim,
                 healer: task.healer,
+                critical: task.critical,
                 damage: task.damage,
                 current_array_element: None,
                 current_array_index: None,
             };
             if task.behavior == WorkshopWaitBehavior::AbortWhenFalse
-                && !self.conditions_met(&rule, &ctx)
+                && !self.conditions_met(rule, &ctx)
             {
                 continue;
             }
-            if world.tick < task.resume_tick {
-                still_waiting.push(task);
+            let until_met = task
+                .wait_until
+                .as_ref()
+                .is_some_and(|cond| self.eval_expr(cond, &ctx).as_bool());
+            if !until_met && world.tick < task.resume_tick {
+                self.suspended.push(task);
                 continue;
             }
+            let mut new_waits = Vec::new();
             self.execute_actions(
-                task.rule_index,
-                &rule,
-                task.next_action,
+                task.at,
+                task.callers,
                 &ctx,
                 &mut effects,
                 &mut remaining_budget,
-                &mut still_waiting,
+                &mut new_waits,
             );
+            self.suspended.extend(new_waits);
         }
-        self.suspended = still_waiting;
 
         // 2. Evaluate Ongoing - Global & Ongoing - Each Player rules.
-        let rules = self.program.rules.clone();
-        for (rule_index, rule) in rules.iter().enumerate() {
+        for (rule_index, (rule, _)) in rules.iter().enumerate() {
             if rule.disabled || remaining_budget == 0 {
                 continue;
             }
@@ -415,6 +416,7 @@ impl WorkshopVm {
                         attacker: None,
                         victim: None,
                         healer: None,
+                        critical: false,
                         damage: 0.0,
                         current_array_element: None,
                         current_array_index: None,
@@ -424,12 +426,11 @@ impl WorkshopVm {
                         .ongoing_latched
                         .insert((rule_index, 0), met)
                         .unwrap_or(false);
-                    if met && !prev {
+                    if met && !prev && !self.rule_running(rule_index, None) {
                         let mut new_waits = Vec::new();
                         self.execute_actions(
-                            rule_index,
-                            rule,
-                            0,
+                            RuleCursor::start(rule_index),
+                            Vec::new(),
                             &ctx,
                             &mut effects,
                             &mut remaining_budget,
@@ -449,6 +450,7 @@ impl WorkshopVm {
                             attacker: None,
                             victim: None,
                             healer: None,
+                            critical: false,
                             damage: 0.0,
                             current_array_element: None,
                             current_array_index: None,
@@ -458,12 +460,11 @@ impl WorkshopVm {
                             .ongoing_latched
                             .insert((rule_index, player.entity), met)
                             .unwrap_or(false);
-                        if met && !prev {
+                        if met && !prev && !self.rule_running(rule_index, Some(player.entity)) {
                             let mut new_waits = Vec::new();
                             self.execute_actions(
-                                rule_index,
-                                rule,
-                                0,
+                                RuleCursor::start(rule_index),
+                                Vec::new(),
                                 &ctx,
                                 &mut effects,
                                 &mut remaining_budget,
@@ -476,6 +477,9 @@ impl WorkshopVm {
                 _ => {}
             }
         }
+        self.reevaluate_continuous_controls(world, &mut effects);
+        self.refresh_hud(world);
+        self.last_step_actions = MAX_ACTIONS_PER_STEP.saturating_sub(remaining_budget);
         effects
     }
 
@@ -487,8 +491,8 @@ impl WorkshopVm {
     ) -> Vec<WorkshopEffect> {
         let mut effects = Vec::new();
         let mut remaining_budget = MAX_ACTIONS_PER_STEP;
-        let rules = self.program.rules.clone();
-        for (rule_index, rule) in rules.iter().enumerate() {
+        let rules = Arc::clone(&self.rules);
+        for (rule_index, (rule, _)) in rules.iter().enumerate() {
             if rule.disabled || rule.event != event.kind || remaining_budget == 0 {
                 continue;
             }
@@ -505,16 +509,17 @@ impl WorkshopVm {
                 attacker: event.attacker,
                 victim: event.victim,
                 healer: event.healer,
+                critical: event.critical,
                 damage: event.damage,
                 current_array_element: None,
                 current_array_index: None,
             };
-            if self.conditions_met(rule, &ctx) {
+            if !self.rule_running(rule_index, event.event_player) && self.conditions_met(rule, &ctx)
+            {
                 let mut new_waits = Vec::new();
                 self.execute_actions(
-                    rule_index,
-                    rule,
-                    0,
+                    RuleCursor::start(rule_index),
+                    Vec::new(),
                     &ctx,
                     &mut effects,
                     &mut remaining_budget,
@@ -526,29 +531,169 @@ impl WorkshopVm {
         effects
     }
 
-    fn conditions_met(&self, rule: &WorkshopRule, ctx: &EvalContext<'_>) -> bool {
+    /// A rule does not start again for a player while it is still waiting for that player.
+    fn rule_running(&self, rule_index: usize, event_player: Option<u32>) -> bool {
+        self.suspended.iter().any(|task| {
+            task.event_player == event_player
+                && task.callers.first().unwrap_or(&task.at).rule_index == rule_index
+        })
+    }
+
+    pub(crate) fn conditions_met(&mut self, rule: &WorkshopRule, ctx: &EvalContext<'_>) -> bool {
         rule.conditions
             .iter()
             .all(|cond| self.eval_expr(cond, ctx).as_bool())
     }
 
+    /// Run a rule to its end or its next `Wait`, going in and out of subroutines.
     #[allow(clippy::too_many_arguments)]
     fn execute_actions(
         &mut self,
-        rule_index: usize,
-        rule: &WorkshopRule,
-        start_action: usize,
+        mut at: RuleCursor,
+        mut callers: Vec<RuleCursor>,
         ctx: &EvalContext<'_>,
         effects: &mut Vec<WorkshopEffect>,
         remaining_budget: &mut usize,
         waits_out: &mut Vec<SuspendedRule>,
     ) {
-        for (offset, action) in rule.actions.iter().enumerate().skip(start_action) {
-            if *remaining_budget == 0 {
-                break;
+        loop {
+            at = match self.run_action_list(at, ctx, effects, remaining_budget) {
+                RuleStop::Finished => match callers.pop() {
+                    Some(caller) => caller,
+                    None => return,
+                },
+                RuleStop::Waiting(mut task) => {
+                    task.callers = callers;
+                    waits_out.push(task);
+                    return;
+                }
+                RuleStop::Calling { back, .. } if callers.len() >= MAX_CALL_DEPTH => back,
+                RuleStop::Calling { callee, back } => {
+                    callers.push(back);
+                    RuleCursor::start(callee)
+                }
+            };
+        }
+    }
+
+    /// Queue a rule to run beside the current one, for the same event player.
+    fn start_rule(&mut self, callee: usize, restart: bool, ctx: &EvalContext<'_>) {
+        let running = |task: &SuspendedRule| {
+            task.event_player == ctx.event_player
+                && task.callers.first().unwrap_or(&task.at).rule_index == callee
+        };
+        if restart {
+            self.suspended.retain(|task| !running(task));
+            self.resuming.retain(|task| !running(task));
+        } else if self.suspended.iter().chain(&self.resuming).any(running) {
+            return;
+        }
+        if self.suspended.len() >= MAX_STARTED_RULES {
+            return;
+        }
+        self.suspended.push(SuspendedRule {
+            event_player: ctx.event_player,
+            attacker: ctx.attacker,
+            victim: ctx.victim,
+            healer: ctx.healer,
+            critical: ctx.critical,
+            damage: ctx.damage,
+            at: RuleCursor::start(callee),
+            callers: Vec::new(),
+            resume_tick: ctx.world.tick,
+            behavior: WorkshopWaitBehavior::IgnoreCondition,
+            wait_until: None,
+        });
+    }
+
+    fn subroutine_index(&self, name: &str) -> Option<usize> {
+        self.rules
+            .iter()
+            .position(|(rule, _)| !rule.disabled && rule.subroutine.as_deref() == Some(name))
+    }
+
+    fn run_action_list(
+        &mut self,
+        at: RuleCursor,
+        ctx: &EvalContext<'_>,
+        effects: &mut Vec<WorkshopEffect>,
+        remaining_budget: &mut usize,
+    ) -> RuleStop {
+        let rules = Arc::clone(&self.rules);
+        let RuleCursor {
+            rule_index,
+            next_action: mut pc,
+            mut frames,
+        } = at;
+        let Some((rule, table)) = rules.get(rule_index) else {
+            return RuleStop::Finished;
+        };
+        let mut rule_steps = 0usize;
+        while pc < rule.actions.len() {
+            // Out of actions for this tick: go on from here in the next one.
+            if *remaining_budget == 0 || rule_steps >= MAX_ACTIONS_PER_RULE_EXEC {
+                return RuleStop::Waiting(SuspendedRule {
+                    event_player: ctx.event_player,
+                    attacker: ctx.attacker,
+                    victim: ctx.victim,
+                    healer: ctx.healer,
+                    critical: ctx.critical,
+                    damage: ctx.damage,
+                    at: RuleCursor {
+                        rule_index,
+                        next_action: pc,
+                        frames,
+                    },
+                    callers: Vec::new(),
+                    resume_tick: ctx.world.tick.saturating_add(1),
+                    behavior: WorkshopWaitBehavior::IgnoreCondition,
+                    wait_until: None,
+                });
             }
             *remaining_budget -= 1;
+            rule_steps += 1;
+            let action = &rule.actions[pc];
+            match self.try_step_control_flow(rule, action, pc, table, ctx, &mut frames, effects) {
+                FlowOutcome::Unhandled => {}
+                FlowOutcome::Next => {
+                    pc += 1;
+                    continue;
+                }
+                FlowOutcome::Jump(target_pc) => {
+                    pc = target_pc;
+                    continue;
+                }
+                FlowOutcome::Break => break,
+            }
+            if self.try_step_bot_control(action, ctx, effects) {
+                pc += 1;
+                continue;
+            }
             match action {
+                WorkshopAction::StoreAtIndex {
+                    target,
+                    name,
+                    index,
+                    op,
+                    value,
+                } => self.store_at_index(target.as_ref(), name, index, *op, value, ctx),
+                WorkshopAction::CallSubroutine { name } => {
+                    if let Some(callee) = self.subroutine_index(name) {
+                        return RuleStop::Calling {
+                            callee,
+                            back: RuleCursor {
+                                rule_index,
+                                next_action: pc + 1,
+                                frames,
+                            },
+                        };
+                    }
+                }
+                WorkshopAction::StartRule { name, restart } => {
+                    if let Some(callee) = self.subroutine_index(name) {
+                        self.start_rule(callee, *restart, ctx);
+                    }
+                }
                 WorkshopAction::SetGlobalVariable { name, value } => {
                     let val = self.eval_expr(value, ctx);
                     self.global_vars.insert(name.to_ascii_lowercase(), val);
@@ -569,7 +714,7 @@ impl WorkshopVm {
                     name,
                     value,
                 } => {
-                    if let Some(entity) = self.eval_expr(target, ctx).as_entity() {
+                    for entity in self.eval_expr(target, ctx).as_entities() {
                         let val = self.eval_expr(value, ctx);
                         self.player_vars
                             .entry(entity)
@@ -583,7 +728,7 @@ impl WorkshopVm {
                     op,
                     value,
                 } => {
-                    if let Some(entity) = self.eval_expr(target, ctx).as_entity() {
+                    for entity in self.eval_expr(target, ctx).as_entities() {
                         let key = name.to_ascii_lowercase();
                         let cur = self
                             .player_vars
@@ -600,8 +745,8 @@ impl WorkshopVm {
                     }
                 }
                 WorkshopAction::Teleport { target, position } => {
-                    if let Some(entity) = self.eval_expr(target, ctx).as_entity() {
-                        let pos = self.eval_expr(position, ctx).as_vec3();
+                    for entity in self.eval_expr(target, ctx).as_entities() {
+                        let pos = self.resolve_point(position, ctx);
                         effects.push(WorkshopEffect::Teleport {
                             entity,
                             position: pos,
@@ -613,7 +758,7 @@ impl WorkshopVm {
                     direction,
                     speed,
                 } => {
-                    if let Some(entity) = self.eval_expr(target, ctx).as_entity() {
+                    for entity in self.eval_expr(target, ctx).as_entities() {
                         let dir = self.eval_expr(direction, ctx).as_vec3();
                         let spd = self.eval_expr(speed, ctx).as_f64();
                         let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
@@ -629,19 +774,19 @@ impl WorkshopVm {
                     }
                 }
                 WorkshopAction::SetGravity { target, percent } => {
-                    if let Some(entity) = self.eval_expr(target, ctx).as_entity() {
-                        effects.push(WorkshopEffect::SetGravityPercent {
-                            entity,
-                            percent: self.eval_expr(percent, ctx).as_f64(),
-                        });
+                    for entity in self.eval_expr(target, ctx).as_entities() {
+                        let percent = self.eval_expr(percent, ctx).as_f64();
+                        if percent.is_finite() {
+                            effects.push(WorkshopEffect::SetGravityPercent { entity, percent });
+                        }
                     }
                 }
                 WorkshopAction::SetMoveSpeed { target, percent } => {
-                    if let Some(entity) = self.eval_expr(target, ctx).as_entity() {
-                        effects.push(WorkshopEffect::SetMoveSpeedPercent {
-                            entity,
-                            percent: self.eval_expr(percent, ctx).as_f64(),
-                        });
+                    for entity in self.eval_expr(target, ctx).as_entities() {
+                        let percent = self.eval_expr(percent, ctx).as_f64();
+                        if percent.is_finite() {
+                            effects.push(WorkshopEffect::SetMoveSpeedPercent { entity, percent });
+                        }
                     }
                 }
                 WorkshopAction::Damage {
@@ -649,7 +794,7 @@ impl WorkshopVm {
                     damager,
                     amount,
                 } => {
-                    if let Some(entity) = self.eval_expr(target, ctx).as_entity() {
+                    for entity in self.eval_expr(target, ctx).as_entities() {
                         let attacker = damager
                             .as_ref()
                             .and_then(|e| self.eval_expr(e, ctx).as_entity());
@@ -665,7 +810,7 @@ impl WorkshopVm {
                     healer,
                     amount,
                 } => {
-                    if let Some(entity) = self.eval_expr(target, ctx).as_entity() {
+                    for entity in self.eval_expr(target, ctx).as_entities() {
                         let source = healer
                             .as_ref()
                             .and_then(|e| self.eval_expr(e, ctx).as_entity());
@@ -677,7 +822,7 @@ impl WorkshopVm {
                     }
                 }
                 WorkshopAction::Kill { target, killer } => {
-                    if let Some(entity) = self.eval_expr(target, ctx).as_entity() {
+                    for entity in self.eval_expr(target, ctx).as_entities() {
                         let source = killer
                             .as_ref()
                             .and_then(|e| self.eval_expr(e, ctx).as_entity());
@@ -688,7 +833,7 @@ impl WorkshopVm {
                     }
                 }
                 WorkshopAction::Respawn { target } => {
-                    if let Some(entity) = self.eval_expr(target, ctx).as_entity() {
+                    for entity in self.eval_expr(target, ctx).as_entities() {
                         effects.push(WorkshopEffect::Respawn { entity });
                     }
                 }
@@ -697,7 +842,7 @@ impl WorkshopVm {
                     status,
                     duration,
                 } => {
-                    if let Some(entity) = self.eval_expr(target, ctx).as_entity() {
+                    for entity in self.eval_expr(target, ctx).as_entities() {
                         effects.push(WorkshopEffect::SetStatus {
                             entity,
                             status: status.to_ascii_lowercase(),
@@ -706,7 +851,7 @@ impl WorkshopVm {
                     }
                 }
                 WorkshopAction::ClearStatus { target, status } => {
-                    if let Some(entity) = self.eval_expr(target, ctx).as_entity() {
+                    for entity in self.eval_expr(target, ctx).as_entities() {
                         effects.push(WorkshopEffect::ClearStatus {
                             entity,
                             status: status.to_ascii_lowercase(),
@@ -714,7 +859,7 @@ impl WorkshopVm {
                     }
                 }
                 WorkshopAction::SetUltimateCharge { target, percent } => {
-                    if let Some(entity) = self.eval_expr(target, ctx).as_entity() {
+                    for entity in self.eval_expr(target, ctx).as_entities() {
                         effects.push(WorkshopEffect::SetUltimateCharge {
                             entity,
                             percent: self.eval_expr(percent, ctx).as_f64().clamp(0.0, 100.0),
@@ -723,36 +868,81 @@ impl WorkshopVm {
                 }
                 WorkshopAction::SmallMessage { audience, text } => {
                     effects.push(WorkshopEffect::SmallMessage {
-                        audience: self.eval_expr(audience, ctx).as_entity(),
+                        audience: self.eval_expr(audience, ctx).as_entities(),
                         text: self.eval_expr(text, ctx).as_display_string(),
                     });
                 }
                 WorkshopAction::BigMessage { audience, text } => {
                     effects.push(WorkshopEffect::BigMessage {
-                        audience: self.eval_expr(audience, ctx).as_entity(),
+                        audience: self.eval_expr(audience, ctx).as_entities(),
                         text: self.eval_expr(text, ctx).as_display_string(),
                     });
                 }
-                WorkshopAction::AbortIf { condition } => {
-                    if self.eval_expr(condition, ctx).as_bool() {
-                        break;
-                    }
-                }
+                WorkshopAction::Loop
+                | WorkshopAction::LoopIf { .. }
+                | WorkshopAction::LoopIfConditionIsTrue
+                | WorkshopAction::LoopIfConditionIsFalse
+                | WorkshopAction::Abort
+                | WorkshopAction::AbortIf { .. }
+                | WorkshopAction::AbortIfConditionIsTrue
+                | WorkshopAction::AbortIfConditionIsFalse
+                | WorkshopAction::Skip { .. }
+                | WorkshopAction::SkipIf { .. }
+                | WorkshopAction::If { .. }
+                | WorkshopAction::ElseIf { .. }
+                | WorkshopAction::Else
+                | WorkshopAction::End
+                | WorkshopAction::While { .. }
+                | WorkshopAction::ForGlobalVariable { .. }
+                | WorkshopAction::ForPlayerVariable { .. }
+                | WorkshopAction::CreateDummyBot { .. }
+                | WorkshopAction::DestroyDummyBot { .. }
+                | WorkshopAction::DestroyAllDummyBots => {}
                 WorkshopAction::Wait { seconds, behavior } => {
                     let secs = self.eval_expr(seconds, ctx).as_f64().max(0.016);
                     let wait_ticks = (secs * TICKS_PER_SECOND).round().max(1.0) as u32;
-                    waits_out.push(SuspendedRule {
-                        rule_index,
+                    return RuleStop::Waiting(SuspendedRule {
                         event_player: ctx.event_player,
                         attacker: ctx.attacker,
                         victim: ctx.victim,
                         healer: ctx.healer,
+                        critical: ctx.critical,
                         damage: ctx.damage,
-                        next_action: offset + 1,
-                        resume_tick: ctx.world.tick.wrapping_add(wait_ticks),
+                        at: RuleCursor {
+                            rule_index,
+                            next_action: pc + 1,
+                            frames,
+                        },
+                        callers: Vec::new(),
+                        resume_tick: ctx.world.tick.saturating_add(wait_ticks),
                         behavior: *behavior,
+                        wait_until: None,
                     });
-                    break;
+                }
+                WorkshopAction::WaitUntil { condition, timeout } => {
+                    if !self.eval_expr(condition, ctx).as_bool() {
+                        let secs = self.eval_expr(timeout, ctx).as_f64();
+                        if secs.is_finite() && secs > 0.0 {
+                            let wait_ticks = (secs * TICKS_PER_SECOND).round().max(1.0) as u32;
+                            return RuleStop::Waiting(SuspendedRule {
+                                event_player: ctx.event_player,
+                                attacker: ctx.attacker,
+                                victim: ctx.victim,
+                                healer: ctx.healer,
+                                critical: ctx.critical,
+                                damage: ctx.damage,
+                                at: RuleCursor {
+                                    rule_index,
+                                    next_action: pc + 1,
+                                    frames,
+                                },
+                                callers: Vec::new(),
+                                resume_tick: ctx.world.tick.saturating_add(wait_ticks),
+                                behavior: WorkshopWaitBehavior::IgnoreCondition,
+                                wait_until: Some(condition.clone()),
+                            });
+                        }
+                    }
                 }
                 WorkshopAction::CreateHudText {
                     visible_to,
@@ -761,10 +951,12 @@ impl WorkshopVm {
                     text,
                     location,
                     sort_order,
+                    colors,
+                    reevaluation,
                 } => {
                     if self.hud_texts.len() < MAX_HUD_TEXTS {
-                        let id = self.next_hud_id;
-                        self.next_hud_id = self.next_hud_id.saturating_add(1);
+                        let id = self.next_entity_id;
+                        self.next_entity_id = self.next_entity_id.saturating_add(1);
                         self.last_text_id = id;
                         let hud = WorkshopHudText {
                             id,
@@ -776,17 +968,28 @@ impl WorkshopVm {
                             sort_order: self.eval_expr(sort_order, ctx).as_f64(),
                         };
                         self.hud_texts.insert(id, hud.clone());
+                        let args = crate::hud::HudArgs {
+                            visible_to,
+                            strings: [header, subheader, text],
+                            location,
+                            sort: sort_order,
+                            colors,
+                            reevaluation,
+                        };
+                        self.track_hud(id, &args, ctx);
                         effects.push(WorkshopEffect::CreateHudText { hud });
                     }
                 }
                 WorkshopAction::DestroyHudText { id } => {
                     let target_id = self.eval_expr(id, ctx).as_f64().round().max(0.0) as u32;
+                    self.hud_sources.remove(&target_id);
                     if self.hud_texts.remove(&target_id).is_some() {
                         effects.push(WorkshopEffect::DestroyHudText { id: target_id });
                     }
                 }
                 WorkshopAction::DestroyAllHudText => {
                     self.hud_texts.clear();
+                    self.hud_sources.clear();
                     effects.push(WorkshopEffect::DestroyAllHudText);
                 }
                 WorkshopAction::ChaseGlobalVariable {
@@ -820,7 +1023,7 @@ impl WorkshopVm {
                     rate_or_duration,
                     over_time,
                 } => {
-                    if let Some(entity) = self.eval_expr(target, ctx).as_entity() {
+                    for entity in self.eval_expr(target, ctx).as_entities() {
                         let key = name.to_ascii_lowercase();
                         let cur = self
                             .player_vars
@@ -842,22 +1045,155 @@ impl WorkshopVm {
                     }
                 }
                 WorkshopAction::StopChasingPlayerVariable { target, name } => {
-                    if let Some(entity) = self.eval_expr(target, ctx).as_entity() {
+                    for entity in self.eval_expr(target, ctx).as_entities() {
                         self.player_chases
                             .remove(&(entity, name.to_ascii_lowercase()));
                     }
                 }
+                WorkshopAction::WorkshopEntity { name, args } => match name.as_str() {
+                    "create effect" | "create beam effect" | "create in-world text"
+                        if self.created_entities.len() < 128 =>
+                    {
+                        let id = self.next_entity_id;
+                        self.next_entity_id = self.next_entity_id.saturating_add(1);
+                        let values: Vec<WorkshopValue> =
+                            args.iter().map(|arg| self.eval_expr(arg, ctx)).collect();
+                        if name == "create in-world text" {
+                            self.last_text_id = id;
+                        } else {
+                            self.last_created_entity = id;
+                        }
+                        self.track_mark(id, name, args, ctx);
+                        self.created_entities
+                            .insert(id, (name.clone(), values.clone()));
+                        effects.push(WorkshopEffect::WorkshopEntity {
+                            id,
+                            name: name.clone(),
+                            args: values,
+                        });
+                    }
+                    "destroy effect" | "destroy in-world text" => {
+                        if let Some(id) = args.first().map(|arg| {
+                            let value = self.eval_expr(arg, ctx);
+                            match value.as_entity() {
+                                Some(entity) => entity,
+                                None => value.as_f64().round().max(0.0) as u32,
+                            }
+                        }) {
+                            self.mark_sources.remove(&id);
+                            if self.created_entities.remove(&id).is_some() {
+                                effects.push(WorkshopEffect::DestroyWorkshopEntity { id });
+                            }
+                        }
+                    }
+                    "destroy all in-world text" => {
+                        let texts: Vec<u32> = self
+                            .created_entities
+                            .iter()
+                            .filter(|(_, (name, _))| name == "create in-world text")
+                            .map(|(&id, _)| id)
+                            .collect();
+                        for id in texts {
+                            self.created_entities.remove(&id);
+                            self.mark_sources.remove(&id);
+                            effects.push(WorkshopEffect::DestroyWorkshopEntity { id });
+                        }
+                    }
+                    "destroy all effects" => {
+                        let mut gone = Vec::new();
+                        self.created_entities.retain(|&id, (name, _)| {
+                            let text = name == "create in-world text";
+                            if !text {
+                                gone.push(id);
+                            }
+                            text
+                        });
+                        for id in gone {
+                            self.mark_sources.remove(&id);
+                            effects.push(WorkshopEffect::DestroyWorkshopEntity { id });
+                        }
+                    }
+                    _ => {}
+                },
+                WorkshopAction::RoomAction { name, args } => {
+                    effects.push(WorkshopEffect::RoomAction {
+                        name: name.clone(),
+                        args: args.iter().map(|arg| self.eval_expr(arg, ctx)).collect(),
+                    });
+                }
+                WorkshopAction::PressButton { .. }
+                | WorkshopAction::StartHoldingButton { .. }
+                | WorkshopAction::StopHoldingButton { .. }
+                | WorkshopAction::StartFacing { .. }
+                | WorkshopAction::SetFacing { .. }
+                | WorkshopAction::StopFacing { .. }
+                | WorkshopAction::StartThrottleInDirection { .. }
+                | WorkshopAction::StopThrottleInDirection { .. }
+                | WorkshopAction::SetPlayerHealth { .. }
+                | WorkshopAction::SetRespawnMaxTime { .. }
+                | WorkshopAction::SetAllowedHeroes { .. }
+                | WorkshopAction::SetDamageDealt { .. }
+                | WorkshopAction::SetDamageReceived { .. }
+                | WorkshopAction::SetAmmo { .. }
+                | WorkshopAction::SetMaxAmmo { .. }
+                | WorkshopAction::SetAbilityCooldown { .. }
+                | WorkshopAction::AllowButton { .. }
+                | WorkshopAction::DisallowButton { .. }
+                | WorkshopAction::PresentationNoop { .. }
+                | WorkshopAction::Unknown { .. } => {}
             }
+            pc += 1;
         }
+        RuleStop::Finished
     }
 
-    fn eval_expr(&self, expr: &WorkshopExpr, ctx: &EvalContext<'_>) -> WorkshopValue {
+    pub(crate) fn eval_expr(
+        &mut self,
+        expr: &WorkshopExpr,
+        ctx: &EvalContext<'_>,
+    ) -> WorkshopValue {
         match expr {
+            WorkshopExpr::Const(value) => (**value).clone(),
             WorkshopExpr::Number(n) => WorkshopValue::Number(*n),
             WorkshopExpr::Bool(b) => WorkshopValue::Bool(*b),
             WorkshopExpr::String(s) | WorkshopExpr::Button(s) | WorkshopExpr::Hero(s) => {
                 WorkshopValue::String(s.clone())
             }
+            WorkshopExpr::Ident(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "up" => WorkshopValue::Vector([0.0, 1.0, 0.0]),
+                "down" => WorkshopValue::Vector([0.0, -1.0, 0.0]),
+                "forward" => WorkshopValue::Vector([0.0, 0.0, 1.0]),
+                "backward" => WorkshopValue::Vector([0.0, 0.0, -1.0]),
+                "left" => WorkshopValue::Vector([1.0, 0.0, 0.0]),
+                "right" => WorkshopValue::Vector([-1.0, 0.0, 0.0]),
+                "team 1" | "team1" => WorkshopValue::String(String::from("Team 1")),
+                "team 2" | "team2" => WorkshopValue::String(String::from("Team 2")),
+                "all teams" => WorkshopValue::String(String::from("All Teams")),
+                "is game in progress" => WorkshopValue::Bool(ctx.world.game_in_progress),
+                "total time elapsed" => WorkshopValue::Number(ctx.world.elapsed_seconds_or_ticks()),
+                "server load" => WorkshopValue::Number(self.server_load_value(ctx)),
+                "server load average" | "server load peak" => {
+                    WorkshopValue::Number(self.server_load_value(ctx))
+                }
+                "event was critical hit" => WorkshopValue::Bool(ctx.critical),
+                "objective index" => WorkshopValue::Number(ctx.world.objective_index as f64),
+                "local player" | "host player" => ctx
+                    .world
+                    .players
+                    .iter()
+                    .filter(|p| !p.is_dummy_bot)
+                    .min_by_key(|p| p.slot)
+                    .map_or(WorkshopValue::Null, |p| WorkshopValue::Entity(p.entity)),
+                "current map" => WorkshopValue::String(ctx.world.map_name.clone()),
+                "last created entity" => {
+                    if self.last_created_entity == 0 {
+                        WorkshopValue::Null
+                    } else {
+                        WorkshopValue::Entity(self.last_created_entity)
+                    }
+                }
+                _ => WorkshopValue::String(s.clone()),
+            },
             WorkshopExpr::Null => WorkshopValue::Null,
             WorkshopExpr::EventPlayer => ctx
                 .event_player
@@ -904,25 +1240,33 @@ impl WorkshopVm {
             WorkshopExpr::Unary { op, expr } => {
                 let v = self.eval_expr(expr, ctx);
                 match op {
-                    WorkshopUnaryOp::Neg => WorkshopValue::Number(-v.as_f64()),
+                    WorkshopUnaryOp::Neg => match v {
+                        WorkshopValue::Vector(v) => WorkshopValue::Vector(v.map(|axis| -axis)),
+                        v => WorkshopValue::Number(-v.as_f64()),
+                    },
                     WorkshopUnaryOp::Not => WorkshopValue::Bool(!v.as_bool()),
                 }
             }
             WorkshopExpr::Binary { op, left, right } => {
                 let l = self.eval_expr(left, ctx);
                 let r = self.eval_expr(right, ctx);
+                // An entity used in vector math stands for its position.
+                let place = |value: WorkshopValue, other: &WorkshopValue| match (&value, other) {
+                    (WorkshopValue::Entity(id), WorkshopValue::Vector(_)) => ctx
+                        .world
+                        .player(*id)
+                        .map_or(value, |p| WorkshopValue::Vector(p.position)),
+                    _ => value,
+                };
+                if let Some(result) = arithmetic(*op, &place(l.clone(), &r), &place(r.clone(), &l))
+                {
+                    return result;
+                }
                 match op {
-                    WorkshopBinOp::Add => WorkshopValue::Number(l.as_f64() + r.as_f64()),
-                    WorkshopBinOp::Sub => WorkshopValue::Number(l.as_f64() - r.as_f64()),
-                    WorkshopBinOp::Mul => WorkshopValue::Number(l.as_f64() * r.as_f64()),
-                    WorkshopBinOp::Div => {
-                        let denom = r.as_f64();
-                        WorkshopValue::Number(if denom.abs() > 1e-12 {
-                            l.as_f64() / denom
-                        } else {
-                            0.0
-                        })
-                    }
+                    WorkshopBinOp::Add
+                    | WorkshopBinOp::Sub
+                    | WorkshopBinOp::Mul
+                    | WorkshopBinOp::Div => WorkshopValue::Null,
                     WorkshopBinOp::Mod => {
                         let denom = r.as_f64();
                         WorkshopValue::Number(if denom.abs() > 1e-12 {
@@ -945,209 +1289,7 @@ impl WorkshopVm {
         }
     }
 
-    fn eval_call(&self, name: &str, args: &[WorkshopExpr], ctx: &EvalContext<'_>) -> WorkshopValue {
-        match name {
-            "position of" => args
-                .first()
-                .and_then(|e| self.eval_expr(e, ctx).as_entity())
-                .and_then(|id| ctx.world.player(id))
-                .map_or(WorkshopValue::Vector([0.0; 3]), |p| {
-                    WorkshopValue::Vector(p.position)
-                }),
-            "velocity of" => args
-                .first()
-                .and_then(|e| self.eval_expr(e, ctx).as_entity())
-                .and_then(|id| ctx.world.player(id))
-                .map_or(WorkshopValue::Vector([0.0; 3]), |p| {
-                    WorkshopValue::Vector(p.velocity)
-                }),
-            "health" => args
-                .first()
-                .and_then(|e| self.eval_expr(e, ctx).as_entity())
-                .and_then(|id| ctx.world.player(id))
-                .map_or(WorkshopValue::Number(0.0), |p| {
-                    WorkshopValue::Number(p.health)
-                }),
-            "max health" => args
-                .first()
-                .and_then(|e| self.eval_expr(e, ctx).as_entity())
-                .and_then(|id| ctx.world.player(id))
-                .map_or(WorkshopValue::Number(0.0), |p| {
-                    WorkshopValue::Number(p.max_health)
-                }),
-            "ultimate charge percent" => args
-                .first()
-                .and_then(|e| self.eval_expr(e, ctx).as_entity())
-                .and_then(|id| ctx.world.player(id))
-                .map_or(WorkshopValue::Number(0.0), |p| {
-                    WorkshopValue::Number(p.ult_charge)
-                }),
-            "is alive" => args
-                .first()
-                .and_then(|e| self.eval_expr(e, ctx).as_entity())
-                .and_then(|id| ctx.world.player(id))
-                .map_or(WorkshopValue::Bool(false), |p| WorkshopValue::Bool(p.alive)),
-            "is on ground" => args
-                .first()
-                .and_then(|e| self.eval_expr(e, ctx).as_entity())
-                .and_then(|id| ctx.world.player(id))
-                .map_or(WorkshopValue::Bool(false), |p| {
-                    WorkshopValue::Bool(p.grounded)
-                }),
-            "is crouching" => args
-                .first()
-                .and_then(|e| self.eval_expr(e, ctx).as_entity())
-                .and_then(|id| ctx.world.player(id))
-                .map_or(WorkshopValue::Bool(false), |p| {
-                    WorkshopValue::Bool(p.crouching)
-                }),
-            "is button held" => {
-                let entity = args
-                    .first()
-                    .and_then(|e| self.eval_expr(e, ctx).as_entity());
-                let btn = args
-                    .get(1)
-                    .map(|e| self.eval_expr(e, ctx).as_display_string())
-                    .unwrap_or_default();
-                let mask = workshop_button_mask(&btn);
-                let held = entity
-                    .and_then(|id| ctx.world.player(id))
-                    .is_some_and(|p| (p.held_buttons & mask) != 0);
-                WorkshopValue::Bool(held)
-            }
-            "has status" => {
-                let entity = args
-                    .first()
-                    .and_then(|e| self.eval_expr(e, ctx).as_entity());
-                let status = args
-                    .get(1)
-                    .map(|e| {
-                        self.eval_expr(e, ctx)
-                            .as_display_string()
-                            .to_ascii_lowercase()
-                    })
-                    .unwrap_or_default();
-                let has = entity
-                    .and_then(|id| ctx.world.player(id))
-                    .is_some_and(|p| p.statuses.iter().any(|s| s.eq_ignore_ascii_case(&status)));
-                WorkshopValue::Bool(has)
-            }
-            "distance between" => {
-                if args.len() < 2 {
-                    return WorkshopValue::Number(0.0);
-                }
-                let a = self.resolve_point(&args[0], ctx);
-                let b = self.resolve_point(&args[1], ctx);
-                let dx = a[0] - b[0];
-                let dy = a[1] - b[1];
-                let dz = a[2] - b[2];
-                WorkshopValue::Number((dx * dx + dy * dy + dz * dz).sqrt())
-            }
-            "up" => WorkshopValue::Vector([0.0, 1.0, 0.0]),
-            "down" => WorkshopValue::Vector([0.0, -1.0, 0.0]),
-            "forward" => WorkshopValue::Vector([0.0, 0.0, 1.0]),
-            "backward" => WorkshopValue::Vector([0.0, 0.0, -1.0]),
-            "left" => WorkshopValue::Vector([1.0, 0.0, 0.0]),
-            "right" => WorkshopValue::Vector([-1.0, 0.0, 0.0]),
-            "empty array" => WorkshopValue::Array(Vec::new()),
-            "array" => WorkshopValue::Array(
-                args.iter()
-                    .take(MAX_ARRAY_LEN)
-                    .map(|e| self.eval_expr(e, ctx))
-                    .collect(),
-            ),
-            "append to array" => {
-                let mut arr = args
-                    .first()
-                    .map(|e| self.eval_expr(e, ctx).as_array())
-                    .unwrap_or_default();
-                if let Some(val_expr) = args.get(1) {
-                    if arr.len() < MAX_ARRAY_LEN {
-                        arr.push(self.eval_expr(val_expr, ctx));
-                    }
-                }
-                WorkshopValue::Array(arr)
-            }
-            "remove from array" => {
-                let mut arr = args
-                    .first()
-                    .map(|e| self.eval_expr(e, ctx).as_array())
-                    .unwrap_or_default();
-                if let Some(val_expr) = args.get(1) {
-                    let needle = self.eval_expr(val_expr, ctx);
-                    arr.retain(|item| !values_equal(item, &needle));
-                }
-                WorkshopValue::Array(arr)
-            }
-            "filtered array" => {
-                let arr = args
-                    .first()
-                    .map(|e| self.eval_expr(e, ctx).as_array())
-                    .unwrap_or_default();
-                let Some(cond_expr) = args.get(1) else {
-                    return WorkshopValue::Array(arr);
-                };
-                let mut filtered = Vec::new();
-                for (index, item) in arr.into_iter().enumerate() {
-                    let elem_ctx = EvalContext {
-                        current_array_element: Some(&item),
-                        current_array_index: Some(index),
-                        ..*ctx
-                    };
-                    if self.eval_expr(cond_expr, &elem_ctx).as_bool() {
-                        filtered.push(item);
-                    }
-                }
-                WorkshopValue::Array(filtered)
-            }
-            "count of" => {
-                let len = args
-                    .first()
-                    .map(|e| self.eval_expr(e, ctx).as_array().len())
-                    .unwrap_or(0);
-                WorkshopValue::Number(len as f64)
-            }
-            "value in array" => {
-                let arr = args
-                    .first()
-                    .map(|e| self.eval_expr(e, ctx).as_array())
-                    .unwrap_or_default();
-                let idx = args
-                    .get(1)
-                    .map(|e| self.eval_expr(e, ctx).as_f64().floor())
-                    .unwrap_or(-1.0);
-                if idx >= 0.0 && (idx as usize) < arr.len() {
-                    arr[idx as usize].clone()
-                } else {
-                    WorkshopValue::Null
-                }
-            }
-            "first of" => args
-                .first()
-                .map(|e| self.eval_expr(e, ctx).as_array())
-                .and_then(|arr| arr.into_iter().next())
-                .unwrap_or(WorkshopValue::Null),
-            "last of" => args
-                .first()
-                .map(|e| self.eval_expr(e, ctx).as_array())
-                .and_then(|arr| arr.into_iter().last())
-                .unwrap_or(WorkshopValue::Null),
-            "array contains" => {
-                let arr = args
-                    .first()
-                    .map(|e| self.eval_expr(e, ctx).as_array())
-                    .unwrap_or_default();
-                let found = args.get(1).is_some_and(|e| {
-                    let needle = self.eval_expr(e, ctx);
-                    arr.iter().any(|item| values_equal(item, &needle))
-                });
-                WorkshopValue::Bool(found)
-            }
-            _ => WorkshopValue::Null,
-        }
-    }
-
-    fn resolve_point(&self, expr: &WorkshopExpr, ctx: &EvalContext<'_>) -> [f64; 3] {
+    pub(crate) fn resolve_point(&mut self, expr: &WorkshopExpr, ctx: &EvalContext<'_>) -> [f64; 3] {
         match self.eval_expr(expr, ctx) {
             WorkshopValue::Vector(v) => v,
             WorkshopValue::Entity(id) => ctx.world.player(id).map_or([0.0; 3], |p| p.position),
@@ -1156,15 +1298,16 @@ impl WorkshopVm {
     }
 }
 
-struct EvalContext<'a> {
-    world: &'a WorkshopWorldSnapshot,
-    event_player: Option<u32>,
-    attacker: Option<u32>,
-    victim: Option<u32>,
-    healer: Option<u32>,
-    damage: f64,
-    current_array_element: Option<&'a WorkshopValue>,
-    current_array_index: Option<usize>,
+pub(crate) struct EvalContext<'a> {
+    pub(crate) world: &'a WorkshopWorldSnapshot,
+    pub(crate) event_player: Option<u32>,
+    pub(crate) attacker: Option<u32>,
+    pub(crate) victim: Option<u32>,
+    pub(crate) healer: Option<u32>,
+    pub(crate) critical: bool,
+    pub(crate) damage: f64,
+    pub(crate) current_array_element: Option<&'a WorkshopValue>,
+    pub(crate) current_array_index: Option<usize>,
 }
 
 fn make_chase(cur: f64, dest: f64, param: f64, over_time: bool) -> Option<ActiveChase> {
@@ -1209,7 +1352,7 @@ fn player_matches_filter(player: &WorkshopPlayerState, rule: &WorkshopRule) -> b
     true
 }
 
-fn values_equal(a: &WorkshopValue, b: &WorkshopValue) -> bool {
+pub(crate) fn values_equal(a: &WorkshopValue, b: &WorkshopValue) -> bool {
     match (a, b) {
         (WorkshopValue::Number(x), WorkshopValue::Number(y)) => (x - y).abs() < 1e-6,
         (WorkshopValue::Bool(x), WorkshopValue::Bool(y)) => x == y,
@@ -1220,7 +1363,29 @@ fn values_equal(a: &WorkshopValue, b: &WorkshopValue) -> bool {
     }
 }
 
-fn apply_modify_op(
+/// `items` as an array, or `Null` when nesting made it too large: an array that holds itself
+/// twice doubles with every step of a loop.
+pub(crate) fn bounded_array(items: Vec<WorkshopValue>) -> WorkshopValue {
+    fn fits(items: &[WorkshopValue], left: &mut usize) -> bool {
+        items.iter().all(|item| {
+            let Some(rest) = left.checked_sub(1) else {
+                return false;
+            };
+            *left = rest;
+            match item {
+                WorkshopValue::Array(items) => fits(items, left),
+                _ => true,
+            }
+        })
+    }
+    if fits(&items, &mut MAX_NESTED_VALUES.clone()) {
+        WorkshopValue::Array(items)
+    } else {
+        WorkshopValue::Null
+    }
+}
+
+pub(crate) fn apply_modify_op(
     cur: &WorkshopValue,
     op: WorkshopModifyOp,
     rhs: &WorkshopValue,
@@ -1231,7 +1396,7 @@ fn apply_modify_op(
             if arr.len() < MAX_ARRAY_LEN {
                 arr.push(rhs.clone());
             }
-            return WorkshopValue::Array(arr);
+            return bounded_array(arr);
         }
         WorkshopModifyOp::RemoveFromArrayByValue => {
             let mut arr = cur.as_array();
@@ -1247,6 +1412,16 @@ fn apply_modify_op(
             return WorkshopValue::Array(arr);
         }
         _ => {}
+    }
+    let vector_op = match op {
+        WorkshopModifyOp::Add => Some(WorkshopBinOp::Add),
+        WorkshopModifyOp::Subtract => Some(WorkshopBinOp::Sub),
+        WorkshopModifyOp::Multiply => Some(WorkshopBinOp::Mul),
+        WorkshopModifyOp::Divide => Some(WorkshopBinOp::Div),
+        _ => None,
+    };
+    if let Some(value) = vector_op.and_then(|op| arithmetic(op, cur, rhs)) {
+        return value;
     }
     let a = cur.as_f64();
     let b = rhs.as_f64();
@@ -1282,7 +1457,7 @@ pub fn workshop_button_mask(name: &str) -> u32 {
         "crouch" => 0x0080,
         "reload" => 0x0400,
         "melee" => 0x0800,
-        "interact" => 0x1000,
+        "interact" => 0x0004,
         _ => 0,
     }
 }

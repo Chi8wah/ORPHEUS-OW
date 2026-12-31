@@ -534,6 +534,15 @@ impl RoomSpatialFrame {
         Some(self.actor_sample(body)?.1.controller.unwrap_or(0))
     }
 
+    /// The controller of a living body, or the one a dead body had. A shot can outlive its shooter,
+    /// and the victim's script still asks who fired it.
+    pub(crate) fn last_controller(&self, body: u32) -> Option<u32> {
+        self.actor_controller(body).or_else(|| {
+            let dead = self.dead_bodies.get(&body)?;
+            Some(dead.controller.unwrap_or(0))
+        })
+    }
+
     pub(crate) fn actor_owner(&self, entity: u32) -> Option<u32> {
         if let Some(owner) = self
             .script_targets
@@ -545,7 +554,7 @@ impl RoomSpatialFrame {
         if self.is_unowned_body(entity) || self.is_retired(entity) {
             return Some(0);
         }
-        self.actor_controller(entity)
+        self.last_controller(entity)
     }
 
     pub(crate) fn actor_creator(&self, entity: u32) -> Option<u32> {

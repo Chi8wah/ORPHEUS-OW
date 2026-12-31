@@ -233,7 +233,9 @@ impl RoomSimulation {
         let entities: Vec<Entity> = self.actors_index().by_wire.values().copied().collect();
         for entity in entities {
             if let Some(mut state) = self.world.get_mut::<BotState>(entity) {
-                let body = graphs.entity_body(state.bot.spawn.body);
+                let body = graphs
+                    .entity_body(state.bot.spawn.body)
+                    .or_else(|| graphs.bodies().get(&state.bot.spawn.body));
                 state.base_target_tags =
                     crate::script_init::TargetTagEffects::default().snapshot(Some(
                         body.and_then(|body| body.target_tags.as_ref())
@@ -375,6 +377,13 @@ impl RoomSimulation {
                 self.events_mut().retired_enemies.push(old_wire);
                 slot
             });
+        let walk = self
+            .spatial()
+            .spatial_queries
+            .as_ref()
+            .and_then(|queries| queries.actor_movers.as_ref())
+            .and_then(|movers| movers.for_body(body))
+            .map_or_else(Default::default, crate::game_bots::BotWalk::from_settings);
         let mut bot = Bot::practice_target(
             new_wire,
             hero,
@@ -383,12 +392,28 @@ impl RoomSimulation {
             pools.total(),
             position,
             yaw,
-            Default::default(),
+            walk,
             tick,
         );
         bot.slot = preserved_slot;
         let vitals = pools.vitals();
         if let Ok(update) = bot_create(&bot, Some(&vitals)) {
+            static EMPTY_TAGS: std::sync::LazyLock<std::collections::BTreeSet<u64>> =
+                std::sync::LazyLock::new(std::collections::BTreeSet::new);
+            let base_target_tags = self.config().script_graphs.as_ref().map_or_else(
+                Default::default,
+                |(graphs, _)| {
+                    let body_def = graphs
+                        .bodies()
+                        .get(&body)
+                        .or_else(|| graphs.entity_body(body));
+                    crate::script_init::TargetTagEffects::default().snapshot(Some(
+                        body_def
+                            .and_then(|def| def.target_tags.as_ref())
+                            .unwrap_or(&EMPTY_TAGS),
+                    ))
+                },
+            );
             let mut state = BotState {
                 bot,
                 vitals,
@@ -397,7 +422,7 @@ impl RoomSimulation {
                 resurrect_pending: None,
                 enemy: None,
                 stock_script: None,
-                base_target_tags: Default::default(),
+                base_target_tags,
             };
             if let Some(catalog) = &self.config().stock_bots {
                 state.stock_script = stock_bot::StockBotScript::start(
@@ -488,6 +513,8 @@ impl RoomSimulation {
     }
 
     pub fn set_stock_bot_anim_timing(&mut self, timing: Arc<crate::anim_timing::AnimationTiming>) {
+        // Dummy bots turn the scripts on later, when a program is attached.
+        self.services_mut().workshop_state.bot_anim_timing = Some(Arc::clone(&timing));
         if let Some(catalog) = self.config_mut().stock_bots.as_mut() {
             catalog.anim_timing = Some(Arc::clone(&timing));
         }
@@ -555,11 +582,17 @@ impl RoomSimulation {
             offset += 1;
             state.bot.slot = (seat < crate::game_instance::PARTICIPANTS)
                 .then(|| u8::try_from(seat).expect("participant slot fits in u8"));
+            if let (Some(controller), Some(script)) =
+                (state.bot.controller(), state.stock_script.as_mut())
+            {
+                script.set_controller(controller);
+            }
         }
     }
 
     pub fn seated_bots(&self) -> Vec<SeatedBotInfo> {
         let is_practice = self.config().environment.ultimate_station.is_some();
+        let workshop = &self.services().workshop_state;
         self.actors_index()
             .by_wire
             .values()
@@ -570,14 +603,19 @@ impl RoomSimulation {
                 }
                 let slot = state.bot.slot?;
                 let controller = state.bot.controller()?;
+                let dummy = workshop
+                    .dummy_bots
+                    .iter()
+                    .find_map(|(key, &body)| (body == state.bot.entity).then_some(key));
+                let forced = dummy.and_then(|key| workshop.dummy_bot_names.get(key));
                 Some(SeatedBotInfo {
                     slot,
                     controller,
                     body: state.bot.entity,
                     hero: state.bot.spawn.hero,
                     team: state.bot.spawn.team,
-                    name: state.bot.spawn.name.clone(),
-                    hidden: is_practice,
+                    name: forced.unwrap_or(&state.bot.spawn.name).clone(),
+                    hidden: is_practice || dummy.is_some(),
                 })
             })
             .collect()
@@ -913,8 +951,9 @@ impl RoomSimulation {
         &mut self,
         tick: u32,
         now: Duration,
-        rays: &crate::collision_index::TriangleIndex,
+        queries: &BotQueries<'_>,
     ) -> Result<(), CombatError> {
+        let rays = queries.ground_triangles();
         let now_secs = now.as_secs_f64();
         let mut interact_positions = Vec::new();
         let mut melee_centers = Vec::new();
@@ -1059,7 +1098,7 @@ impl RoomSimulation {
             }
             // Layer 2: Native OW1 Workshop runs strictly before Layer 3 Lua Super-Mods.
             if has_workshop {
-                self.step_workshop_tick(tick);
+                self.step_workshop_tick_with_queries(tick, Some(queries));
             }
             // Layer 3: Privileged Lua 5.4 Super-Mod overlay (deterministic post-Workshop arbitration).
             #[cfg(feature = "lua-mods")]
@@ -1342,6 +1381,8 @@ impl RoomSimulation {
                 .map_err(CombatError::ControlHudScript)?;
         } else if self.actors_index().encounter_entity.is_none()
             && !self.actors_index().players_by_wire.is_empty()
+            // A whole mode frame would drop the script's texts; their delivery sends the clock.
+            && !self.has_workshop_program()
         {
             // Replicate live TAB match elapsed time (var 2499) once per second for non-PvP modes
             // while keeping the authored mode graph + 06DF scoreboard state active.

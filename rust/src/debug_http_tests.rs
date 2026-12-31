@@ -70,6 +70,17 @@ fn serves_loopback_assets_geometry_and_live_state() {
     assert!(response.contains("Cache-Control: no-store"));
     assert!(response.contains("ORPHEUS"));
 
+    let hud = request(
+        addr,
+        &format!("GET /workshop/hud HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+    );
+    assert!(hud.starts_with("HTTP/1.1 200 OK\r\n"));
+    let (_, hud_body) = hud.split_once("\r\n\r\n").unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(hud_body).unwrap(),
+        json!({"room":"", "texts":[]})
+    );
+
     for path in ["/debug.css", "/debug.js"] {
         let response = request(
             addr,

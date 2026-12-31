@@ -233,6 +233,10 @@ enum Request {
         id: MatchId,
         reply: mpsc::SyncSender<Vec<String>>,
     },
+    #[cfg(feature = "inspector")]
+    WorkshopHud {
+        reply: mpsc::SyncSender<Vec<u8>>,
+    },
     #[cfg(any(test, feature = "inspector"))]
     Debug {
         reply: mpsc::SyncSender<io::Result<game_debug::Snapshot>>,
@@ -657,6 +661,24 @@ impl GameService {
         receive.recv().map_err(|_| stopped())
     }
 
+    #[cfg(feature = "inspector")]
+    /// JSON for the HUD overlay: the first room's Workshop texts, without the full snapshot.
+    pub(crate) fn workshop_hud(&self) -> io::Result<Vec<u8>> {
+        let (reply, receive) = mpsc::sync_channel(1);
+        self.enqueue(Request::WorkshopHud { reply })?;
+        match receive.recv_timeout(DEBUG_WAIT) {
+            Ok(body) => Ok(body),
+            // Every room let the request go: none has a world yet.
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Ok(workshop_hud_json(None, &Default::default()))
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "no Workshop HUD answer",
+            )),
+        }
+    }
+
     #[cfg(any(test, feature = "inspector"))]
     pub(crate) fn debug_snapshot(&self) -> io::Result<game_debug::Snapshot> {
         let (reply, receive) = mpsc::sync_channel(1);
@@ -767,4 +789,13 @@ fn invalid(error: impl std::fmt::Display) -> io::Error {
 
 fn stopped() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "game worker has stopped")
+}
+
+/// The overlay's answer: room id and its texts.
+#[cfg(feature = "inspector")]
+fn workshop_hud_json(id: Option<MatchId>, overlay: &orpheus_workshop::WorkshopOverlay) -> Vec<u8> {
+    let room = id.map_or_else(String::new, |id| format!("{:016X}{:016X}", id[0], id[1]));
+    serde_json::json!({ "room": room, "texts": overlay.texts, "eye": overlay.eye, "marks": overlay.marks })
+        .to_string()
+        .into_bytes()
 }

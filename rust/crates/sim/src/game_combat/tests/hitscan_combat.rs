@@ -1185,3 +1185,35 @@ fn script_ray_diagnostics_preserve_capture_identity_and_distinguish_query_outcom
         expected.len()
     );
 }
+
+#[test]
+fn a_direct_hit_shows_the_bot_health_bar_to_its_attacker() {
+    use crate::{contact_world::ContactWorld, mover::Mover, mover_settings::MoverSettings};
+
+    let bots = fixture_bots();
+    let bot = bots[0].entity;
+    let mut room = RoomSimulation::new(bots).unwrap();
+    let frame = FIXTURE_CONTEXT.tick;
+    let player = BodyId {
+        entity: 9,
+        generation: 1,
+    };
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        [4.0, 0.0, 2.0],
+        0,
+        0x08,
+    )
+    .unwrap();
+    room.spawn_player_body(PlayerBodyState::new(
+        player, 8, 0, 0, 1, mover, None, frame, None,
+    ))
+    .unwrap();
+    assert!(!room.is_bot_nameplate_visible(8, bot, frame));
+    room.apply_bot_impact(9, frame, FIXTURE_CONTEXT, &fixture_impact(bot, 1.0))
+        .unwrap()
+        .unwrap();
+    assert!(room.is_bot_nameplate_visible(8, bot, frame));
+    assert!(!room.is_bot_nameplate_visible(7, bot, frame));
+}

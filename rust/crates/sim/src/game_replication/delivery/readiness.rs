@@ -88,7 +88,7 @@ impl WorldDelivery {
                     {
                         return None;
                     }
-                    Delivery::BotPossession { body }
+                    Delivery::BotPossession { body, .. }
                         if !self.identity_ready(record.update.entity)
                             || !self.identity_ready(body) =>
                     {

@@ -28,6 +28,9 @@ const RAY_PROBE_MARGIN: f64 = 100.0;
 pub(crate) fn ray_probe_floor(lowest: f64) -> f64 {
     snap(lowest - RAY_PROBE_MARGIN)
 }
+
+/// Frames a teleport stays flagged, so that the one correction that reports it carries the flag.
+const TELEPORT_FRAMES: u32 = 4;
 const EPSILON: f64 = 1.1754943508222875e-36;
 
 mod mover_release;
@@ -67,6 +70,8 @@ pub struct Mover {
     scripted_motion_frame: Option<u32>,
     /// True after a server-driven displacement or impulse until the body lands and settles.
     server_motion_in_flight: bool,
+    /// First frame at the destination of a recent teleport.
+    teleport_frame: Option<u32>,
     owner_move: Option<(MoveToKey, [f64; 3], f64)>,
     owner_move_result: Option<(u32, MoveToKey, MoveOutcome)>,
     /// measured velocity along the last posed drive; retired when its request leaves
@@ -84,9 +89,7 @@ pub struct Mover {
     last_command: Option<Command>,
     last_input: Option<u32>,
     pose: Movement,
-    #[cfg(feature = "lua-mods")]
     mod_gravity_scale: f64,
-    #[cfg(feature = "lua-mods")]
     mod_speed_scale: f64,
     #[cfg(any(test, feature = "inspector"))]
     last_ground_probe: Option<orpheus_core::motion::DebugGroundProbe>,
@@ -133,6 +136,7 @@ impl Mover {
             scripted_motion: std::collections::VecDeque::new(),
             scripted_motion_frame: None,
             server_motion_in_flight: false,
+            teleport_frame: None,
             owner_move: None,
             owner_move_result: None,
             owner_drive_velocity: [0.0; 3],
@@ -149,9 +153,7 @@ impl Mover {
                 speed_scale: 1.0,
                 ..Movement::default()
             },
-            #[cfg(feature = "lua-mods")]
             mod_gravity_scale: 1.0,
-            #[cfg(feature = "lua-mods")]
             mod_speed_scale: 1.0,
             #[cfg(any(test, feature = "inspector"))]
             last_ground_probe: None,
@@ -248,7 +250,6 @@ impl Mover {
         self.body.set_breakables(breakables);
     }
 
-    #[cfg(feature = "lua-mods")]
     pub fn set_mod_scales(
         &mut self,
         gravity_scale: f64,
@@ -266,7 +267,6 @@ impl Mover {
         Ok(())
     }
 
-    #[cfg(feature = "lua-mods")]
     pub fn mod_scales(&self) -> (f64, f64) {
         (self.mod_gravity_scale, self.mod_speed_scale)
     }
@@ -519,6 +519,7 @@ impl Mover {
     /// pose, current momentum and queued external impulses.
     pub fn clear_pending_script_motion(&mut self) {
         self.tether = None;
+        self.teleport_frame = None;
         self.modifiers.clear_directions();
         self.velocity_changes
             .retain(|(_, change)| matches!(change, VelocityChange::Impulse(_)));
@@ -760,7 +761,6 @@ impl Mover {
     ) -> Result<(), HullContactError> {
         let active = self.modifiers.at(command.frame);
         let base_settings = *self.effective_base();
-        #[cfg(feature = "lua-mods")]
         let settings = {
             let mut settings = active.settings(&base_settings);
             if (self.mod_gravity_scale - 1.0).abs() > 1e-6 {
@@ -776,21 +776,7 @@ impl Mover {
             }
             settings
         };
-        #[cfg(not(feature = "lua-mods"))]
-        let settings = active.settings(&base_settings);
-        #[cfg(feature = "lua-mods")]
-        {
-            self.pose.speed_scale =
-                if self.mod_speed_scale > 0.0 && self.mod_speed_scale.is_finite() {
-                    self.mod_speed_scale as f32
-                } else {
-                    1.0
-                };
-        }
-        #[cfg(not(feature = "lua-mods"))]
-        {
-            self.pose.speed_scale = 1.0;
-        }
+        self.pose.speed_scale = self.mod_speed_scale as f32;
         let blockers = if settings.character_collision != 0 {
             blockers
         } else {
@@ -840,6 +826,9 @@ impl Mover {
                     }
                     ScriptedMotion::Teleport(relocation) => {
                         let moved = self.apply_teleport(relocation, blockers)?;
+                        if moved {
+                            self.teleport_frame = Some(command.frame);
+                        }
                         let changed = self.pose.position != before || moved;
                         scripted_motion_changed |= changed;
                         if changed {
@@ -1098,6 +1087,13 @@ impl Mover {
         self.pose.yaw = input.yaw;
         self.pose.pitch = i32::from(input.pitch);
         self.pose.flags = self.posture.flags;
+        if let Some(from) = self.teleport_frame {
+            if command.frame.saturating_sub(from) < TELEPORT_FRAMES {
+                self.pose.flags |= crate::mover_posture::TELEPORTED;
+            } else {
+                self.teleport_frame = None;
+            }
+        }
         self.pose.air_ticks = self.posture.air_ticks;
         self.pose.crouch_frame = self.posture.crouch_end;
         self.pose.gravity = settings.gravity_scale;

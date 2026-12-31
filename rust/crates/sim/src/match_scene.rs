@@ -291,6 +291,25 @@ pub fn bot_controller_create(controller: u32, slot: u8, team: u8) -> io::Result<
     Ok(create(controller, definition))
 }
 
+fn hidden_bot_identity_component(account_id: u64, display_name: &str) -> Component {
+    use ComponentValue::*;
+    fields(
+        29,
+        vec![
+            Some(DbId(account_id, 0)),
+            (!display_name.is_empty()).then(|| Text(display_name.to_owned())),
+            Some(U32(1)),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ],
+    )
+}
+
 /// Create a hidden Practice Range bot/partner controller carrying Comp 26 (team),
 /// Comp 29 (identity/name), and Comp 75 (hero) WITHOUT Comp 74 (no TAB pollution)
 /// and WITHOUT Comp 44 (bound after controller + body + 20308 card ACKs).
@@ -306,21 +325,7 @@ pub fn hidden_bot_controller_create(
         PLAYER_DEFINITION,
         vec![
             fields(26, vec![Some(Id(PLAYER_FILTER | team_bit(team)?))]),
-            fields(
-                29,
-                vec![
-                    Some(DbId(account_id, 0)),
-                    (!display_name.is_empty()).then(|| Text(display_name.to_owned())),
-                    Some(U32(1)),
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                ],
-            ),
+            hidden_bot_identity_component(account_id, display_name),
             fields(75, vec![Some(Id(hero)), None, None, Some(Id(hero))]),
         ],
     );
@@ -341,6 +346,32 @@ pub fn bot_controller_possession(controller: u32, body: u32, hero: u64) -> Entit
             .components()
             .to_vec(),
         )),
+        ..EntityUpdate::default()
+    }
+}
+
+/// Bind a hidden Practice Range bot's controller while refreshing Comp 29 name
+/// so hero swaps update both the overhead nameplate and kill feed.
+pub fn hidden_bot_controller_possession(
+    controller: u32,
+    body: u32,
+    hero: u64,
+    account_id: u64,
+    display_name: &str,
+) -> EntityUpdate {
+    let mut components = Vec::with_capacity(3);
+    components.push(hidden_bot_identity_component(account_id, display_name));
+    components.extend(
+        Possession {
+            body,
+            hero,
+            skin: None,
+        }
+        .components(),
+    );
+    EntityUpdate {
+        entity: controller,
+        operation: Some(Operation::Update(components)),
         ..EntityUpdate::default()
     }
 }

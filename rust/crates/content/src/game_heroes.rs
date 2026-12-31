@@ -40,6 +40,14 @@ impl Hero {
         orpheus_core::LocalizedText::new(self.name.clone())
     }
 
+    /// Name used by Workshop scripts, which are in English whatever language the client runs in.
+    pub fn script_name(&self) -> &str {
+        self.en_name
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(&self.name)
+    }
+
     /// Role queue numbers carried by the game participant component.
     pub fn role_number(&self) -> Option<u8> {
         match self.role.as_str() {

@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     io,
     net::Ipv4Addr,
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -10,8 +11,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Lobby, match_id};
+use orpheus_workshop::WorkshopProgram;
+
+use super::{Lobby, match_id, workshop_scripts::read_script};
 use crate::{
+    game_content::GameMap,
     game_service::{GameService, MatchPlayer},
     jam_codec::{Fields, Value},
     lobby_custom_room::{
@@ -44,6 +48,8 @@ pub(super) struct CustomRooms {
 
 struct Room {
     lobby: CustomRoom,
+    /// Loaded with Settings > Import Code; runs in every match this room starts.
+    workshop: Option<WorkshopProgram>,
     game: Option<RoomGame>,
 }
 
@@ -179,7 +185,14 @@ impl CustomRooms {
         self.leave(session, game)?;
         let lobby = CustomRoom::new(id, name, session, self.member(session, (0, 0)));
         self.send(session, lobby.messages().into());
-        self.rooms.insert(id, Room { lobby, game: None });
+        self.rooms.insert(
+            id,
+            Room {
+                lobby,
+                workshop: None,
+                game: None,
+            },
+        );
         Ok(())
     }
 
@@ -327,6 +340,30 @@ impl CustomRooms {
         if room.game.as_ref().is_some_and(|game| game.exit.is_some()) {
             return Ok(true);
         }
+        if lobby_custom_room::is_import(request) {
+            if room.lobby.owner == actor && room.game.is_none() {
+                match lobby_custom_room::import_code(request)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a code"))
+                    .and_then(|code| Ok((workshop_mode(&code, lobby)?, code)))
+                {
+                    Ok(((program, map), code)) => {
+                        let messages = room.lobby.import_mode(
+                            map.map_guid,
+                            map.mode_guid,
+                            program.setting_text("Mode Name").unwrap_or(&code),
+                            program.setting_text("Description").unwrap_or_default(),
+                        );
+                        room.workshop = Some(program);
+                        self.publish(id, messages);
+                    }
+                    Err(error) => {
+                        orpheus_core::log_warn!("workshop", "code not imported: {error}");
+                        self.send(actor, [lobby_custom_room::import_failed()].into());
+                    }
+                }
+            }
+            return Ok(true);
+        }
         if lobby_custom_room::is_edit(request) {
             let messages = if lobby_custom_room::is_move(request) {
                 let Some((target, team, slot)) = room.lobby.seat_request(actor, &request.2) else {
@@ -439,6 +476,12 @@ impl CustomRooms {
             let card = lobby_practice::player_card(login, &lobby.assets, &lobby.collection)?;
             players.push((player, card, Some(slot as i8)));
         }
+        if let Some(program) = &self.rooms[&id].workshop {
+            prepared
+                .scene
+                .simulation_mut()
+                .attach_workshop_program(program.clone());
+        }
         let match_id = match_id()?;
         let tickets = match lobby.game.open_prepared(match_id, prepared.scene, players) {
             Ok(tickets) => tickets,
@@ -521,6 +564,39 @@ impl CustomRooms {
         }
         Ok(())
     }
+}
+
+/// A share code names a script on this server: `VAXTA` is `assets/workshop/VAXTA.ow`,
+/// beside the program or in the directory it was started from.
+fn workshop_mode(code: &str, lobby: &Lobby) -> io::Result<(WorkshopProgram, GameMap)> {
+    let script = Path::new("assets/workshop").join(format!("{code}.ow"));
+    let beside_program = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join(&script)))
+        .filter(|path| path.is_file());
+    let script = beside_program.unwrap_or(script);
+    // Only a real file: Windows opens a name like `CON` as a device, and reading it never ends.
+    if !script.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no {}", script.display()),
+        ));
+    }
+    let program = read_script(&script, &lobby.workshop_names)?;
+    // A script cannot name its own map yet.
+    let map = lobby
+        .maps
+        .workshop_map()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no Workshop Chamber map"))?;
+    orpheus_core::log_info!(
+        "workshop",
+        "imported {code} ({} rules)",
+        program.rules.len()
+    );
+    if let Some(summary) = program.unknown_summary_line() {
+        orpheus_core::log_warn!("workshop", "{summary}");
+    }
+    Ok((program, map))
 }
 
 fn prepare(room: &CustomRoom, lobby: &Lobby) -> Option<PreparedRoom> {

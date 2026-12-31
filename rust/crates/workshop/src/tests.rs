@@ -87,6 +87,7 @@ rule("Vampiric Damage")
             held_buttons: 0x0040, // Jump
             ..WorkshopPlayerState::default()
         }],
+        ..WorkshopWorldSnapshot::default()
     };
 
     let effects = vm.step_tick(&world);
@@ -123,6 +124,7 @@ rule("Vampiric Damage")
             attacker: Some(0x0400_0001),
             victim: Some(0x0400_0002),
             healer: None,
+            critical: false,
             damage: 40.0,
         },
     );
@@ -196,6 +198,7 @@ rule("Chase Over Time And Rate")
     let snap = WorkshopWorldSnapshot {
         tick: 1,
         players: Vec::new(),
+        ..WorkshopWorldSnapshot::default()
     };
     let effects = vm.step_tick(&snap);
     assert_eq!(vm.global_var("C"), Some(&WorkshopValue::Number(2.0)));
@@ -217,6 +220,7 @@ rule("Chase Over Time And Rate")
         let s = WorkshopWorldSnapshot {
             tick,
             players: Vec::new(),
+            ..WorkshopWorldSnapshot::default()
         };
         let _ = vm.step_tick(&s);
     }

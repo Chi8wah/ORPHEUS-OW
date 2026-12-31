@@ -352,7 +352,11 @@ mod movement;
 pub(crate) mod placed_messages;
 mod placed_pickups;
 mod placed_voice;
+mod workshop_actions;
 mod workshop_bridge;
+pub(crate) use workshop_bridge::WorkshopMessage;
+mod workshop_events;
+mod workshop_room;
 pub(crate) use movement::MovementContactFrame;
 mod observed_projectiles;
 mod player;
@@ -442,6 +446,7 @@ pub struct RoomSpatialFrame {
 #[derive(Clone)]
 pub(crate) struct DeadCombatBody {
     pub(crate) position: Vec3,
+    pub(crate) controller: Option<u32>,
     pub(crate) script_state: crate::script_entity_state::EntityScriptState,
 }
 

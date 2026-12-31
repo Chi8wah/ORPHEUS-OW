@@ -176,10 +176,15 @@ impl State {
                     .seat_bots(&room.map, room.players.len());
                 let workshop_heroes = scene.heroes_arc();
                 scene.simulation_mut().set_workshop_heroes(workshop_heroes);
-                if let Some(program) = workshop_program {
-                    scene
-                        .simulation_mut()
-                        .attach_workshop_program(program.as_ref().clone());
+                let workshop_rays = scene.combat_rays_arc();
+                scene.simulation_mut().set_workshop_rays(workshop_rays);
+                // An imported room mode wins over the server-wide script.
+                if !scene.simulation().has_workshop_program() {
+                    if let Some(program) = workshop_program {
+                        scene
+                            .simulation_mut()
+                            .attach_workshop_program(program.as_ref().clone());
+                    }
                 }
                 #[cfg(feature = "lua-mods")]
                 {

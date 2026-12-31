@@ -124,6 +124,18 @@ impl RoomSimulation {
     }
 
     pub(super) fn actor_combat_modifiers(&self, wire: u32) -> (f64, f64, f64, f64, bool) {
+        let (out_dmg, in_dmg, out_heal, in_heal, cc_immune) = self.authored_combat_modifiers(wire);
+        let (ws_out, ws_in) = self.workshop_damage_scales(wire);
+        (
+            out_dmg * ws_out,
+            in_dmg * ws_in,
+            out_heal,
+            in_heal,
+            cc_immune,
+        )
+    }
+
+    fn authored_combat_modifiers(&self, wire: u32) -> (f64, f64, f64, f64, bool) {
         if let Some(&entity) = self.actors_index().players_by_wire.get(&wire) {
             if let Some(player) = self.world.get::<PlayerBodyState>(entity) {
                 if let Some(runtime) = player.runtime.as_deref() {

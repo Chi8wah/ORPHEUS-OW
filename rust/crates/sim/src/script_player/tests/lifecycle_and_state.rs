@@ -833,3 +833,95 @@ fn owner_motion_release_requires_its_own_present_frame_once() {
     // ...and a repeated consumption on the same frame does not release again.
     assert!(!runtime.take_owner_motion_release(Some(10)));
 }
+
+/// A clip size of zero means unlimited ammo: firing no longer spends a round,
+/// and setting the old size gives the clip back.
+#[test]
+#[ignore = "tier:t3a-runtime: requires separately prepared 104319 runtime"]
+fn prepared_weapon_clip_size_of_zero_is_unlimited_ammo() {
+    use crate::{
+        commands::Command, game_clock::FIRST_TICK, game_combat::RoomSimulation,
+        game_content::GameMap, script_graph::RoomSpatialNeeds,
+    };
+    const PRIMARY_FIRE: u32 = 0x1;
+
+    let assets = crate::test_support::runtime::shared_runtime_104319().scene_assets();
+    let scene = assets.prepare(GameMap::practice_range()).unwrap();
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    room.enable_spatial_queries(false, scene.test_combat_rays(), RoomSpatialNeeds::Queries);
+    room.prepare_spatial_frame(FIRST_TICK).unwrap();
+
+    for name in ["Soldier: 76", "Cassidy", "Tracer", "Widowmaker"] {
+        let hero = assets
+            .heroes()
+            .heroes()
+            .find(|hero| hero.name == name)
+            .unwrap_or_else(|| panic!("{name} is a prepared hero"));
+        let mover = scene.player_spawn_mover(hero.body, 0).unwrap();
+        let mut player = assets
+            .compile_owner_factory(&scene, hero)
+            .unwrap()
+            .start_with_setup(
+                OwnerBodySpawn {
+                    controller: 0xa000_0100,
+                    entity: 0xa000_0200,
+                    body_filter: crate::match_scene::team_bit(0).unwrap(),
+                    slot: 0,
+                    frame: FIRST_TICK,
+                    pose: Movement::default(),
+                    eye_position: Some([
+                        0.0,
+                        crate::game_combat::eye_height(hero.guid, false),
+                        0.0,
+                    ]),
+                    quanta: RETAIL_QUANTA,
+                    skin: 0,
+                },
+                OwnerBodySetup {
+                    spatial_frame: room.spatial_frame(),
+                    team_member_counts: Some(TeamMemberCounts::from_teams(false, [0])),
+                    room_activity: Some(scene.owner_room_activity()),
+                    mover_settings: Default::default(),
+                    is_transfer_spawn: false,
+                },
+            )
+            .unwrap();
+        let mut frame = FIRST_TICK;
+        let mut hold = |player: &mut PlayerBodyRuntime, buttons, ticks| {
+            for _ in 0..ticks {
+                frame += 1;
+                let command = Command {
+                    frame,
+                    buttons,
+                    ..Command::default()
+                };
+                player.advance(command, &mover, BodyStep::Posed).unwrap();
+            }
+        };
+
+        hold(&mut player, 0, 90);
+        let full = player.weapon_clip().unwrap();
+        assert!(full[1] > 0, "{name} starts with a clip, not {full:?}");
+
+        player.set_weapon_clip_size(0).unwrap();
+        hold(&mut player, 0, 2);
+        let open = player.weapon_clip().unwrap();
+        assert_eq!(open[1], 0, "{name} has no clip size left");
+        hold(&mut player, PRIMARY_FIRE, 120);
+        assert_eq!(player.weapon_clip().unwrap(), open, "{name} spent a round");
+
+        player.set_weapon_clip_size(full[1]).unwrap();
+        player.set_weapon_clip(full[1]).unwrap();
+        hold(&mut player, 0, 90);
+        assert_eq!(
+            player.weapon_clip().unwrap(),
+            full,
+            "{name} got its clip back"
+        );
+        hold(&mut player, PRIMARY_FIRE, 60);
+        assert!(
+            player.weapon_clip().unwrap()[0] < full[0],
+            "{name} spends rounds again"
+        );
+    }
+}

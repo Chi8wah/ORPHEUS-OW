@@ -183,7 +183,7 @@ impl Volley {
         ordinal.saturating_add(1)
     }
 
-    fn ammo_at(&self, now_ms: u64, permit_shots: bool) -> i64 {
+    pub(super) fn ammo_at(&self, now_ms: u64, permit_shots: bool) -> i64 {
         let Some(elapsed) = now_ms.checked_sub(self.start_ms) else {
             return self.ammo0;
         };

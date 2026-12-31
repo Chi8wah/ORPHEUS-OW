@@ -115,6 +115,18 @@ fn recipient_scripts_resolve_foreign_instigators_from_the_frozen_controller_map(
             &mut host,
         )
     };
+    {
+        // The shared hero body graph reads this entity's variables on a weapon kill.
+        let mut host =
+            crate::room_script_world::RoomScriptWorld::new(&mut script.ecs, script.subject);
+        let mode_entity = json!({"$": "STU_9622CAD6", "m_EE729DCB": 0});
+        assert_eq!(
+            script
+                .component
+                .evaluate_state_config(1, 0, &mode_entity, &mut host),
+            Ok(Value::Entity(0))
+        );
+    }
     assert_eq!(read(script, controller), Ok(Value::Entity(player)));
     assert_eq!(read(script, 0), Ok(Value::Entity(0)));
     assert!(read(script, unknown).is_err());
@@ -478,4 +490,103 @@ fn npc_recipient_move_to_uses_native_scale_and_finishes_under_stun() {
             script.component.snapshot().map(|s| &s.variables)
         );
     }
+}
+
+#[test]
+fn practice_target_hero_body_mounts_weapon_manager_and_slots() {
+    let empty_graph = |index| {
+        json!({
+            "index": index, "items": 0, "nodes": [], "entries": [], "states": [],
+            "remote": [], "sync_vars": [], "containers": {}, "unknown_nodes": [],
+            "fields": {},
+            "header": {
+                "m_nodesBitCount": 1, "m_statesBitCount": 1,
+                "m_remoteSyncNodesBitCount": 1, "m_syncVarsBitCount": 1
+            }
+        })
+    };
+    let shared_base = 0x0041;
+    let hero_only = 0x0042;
+    let weapon_manager = 0x0043;
+    let primary_weapon = 0x0044;
+    let bundle = json!({
+        "version": 1, "missing": [], "entities": {},
+        "bodies": {
+            "0x0400000000000101": {
+                "hero": "0x02E0000000000001",
+                "name": "Hero A",
+                "graphs": [
+                    {"graph": shared_base, "m_75408640": 0},
+                    {"graph": hero_only, "m_75408640": 0}
+                ],
+                "manager": weapon_manager,
+                "weapons": [null, primary_weapon]
+            },
+            "0x0400000000000102": {
+                "hero": "0x02E0000000000002",
+                "name": "Hero B",
+                "graphs": [{"graph": shared_base, "m_75408640": 0}],
+                "manager": weapon_manager,
+                "weapons": [primary_weapon]
+            }
+        },
+        "graphs": [
+            empty_graph(shared_base),
+            empty_graph(hero_only),
+            empty_graph(weapon_manager),
+            empty_graph(primary_weapon)
+        ]
+    });
+    let catalog = StockBotCatalog {
+        graphs: Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap()),
+        codecs: Arc::new(CodecTable::from_json(r#"{"classes":{}}"#).unwrap()),
+        mode: 1,
+        anim_timing: None,
+    };
+    let mut bot = Bot::practice_target(
+        crate::game_bots::BOT_ENTITY,
+        0x02e0_0000_0000_0001,
+        0x0400_0000_0000_0101,
+        "Hero A".into(),
+        250.0,
+        [0.0, 0.0, 0.0],
+        0.0,
+        Default::default(),
+        10,
+    );
+    bot.slot = Some(3);
+    let script = StockBotScript::start(&catalog, &bot, 10, BodyEntry::Initial).unwrap();
+    let snapshot = script.component.snapshot().unwrap();
+    let mounted: Vec<(u16, u32)> = snapshot
+        .instances
+        .iter()
+        .map(|(&id, inst)| (id, inst.graph))
+        .collect();
+    // Preserves authored player_roots instance IDs: shared base (1), skips hero_only (2),
+    // mounts weapon manager (3) and weapon slot 1 (4) with slot variable 28 = 1.
+    assert_eq!(
+        mounted,
+        vec![(1, shared_base), (3, weapon_manager), (4, primary_weapon)]
+    );
+    assert_eq!(
+        snapshot.instances[&4].variables.get(&28),
+        Some(&Value::Integer(1))
+    );
+    assert_eq!(
+        snapshot.variables.get(&29),
+        Some(&Value::Array(vec![Value::Bool(false), Value::Bool(true)]))
+    );
+    assert_eq!(snapshot.variables.get(&16_515), Some(&Value::Integer(1)));
+    assert_eq!(script.subject_comp().controller, bot.controller().unwrap());
+    assert_eq!(
+        script.subject_comp().body_filter,
+        crate::match_scene::HERO_BIT | crate::match_scene::team_bit(1).unwrap()
+    );
+    let projection = script.projection().unwrap();
+    assert!(
+        projection
+            .encoder
+            .project(projection.snapshot, View::Observer)
+            .is_ok()
+    );
 }

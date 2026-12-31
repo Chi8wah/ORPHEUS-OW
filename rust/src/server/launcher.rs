@@ -8,7 +8,6 @@ use std::{io, net::Ipv4Addr};
 
 use super::{Lobby, match_id};
 use crate::{
-    game_content::{GameMap, PRACTICE_RANGE_MAP, PRACTICE_RANGE_MODE},
     jam_codec::Fields,
     lobby_celebrations::active_celebration_types,
     lobby_practice::{self, SoloPracticeHandoff},
@@ -50,19 +49,7 @@ pub(super) fn prepare_launch_scene(
             let first = lobby.first_scene.lock().expect("prepared scene").take();
             let scene = match first {
                 Some(scene) => scene,
-                None => {
-                    let map = lobby
-                        .maps
-                        .game_map(
-                            PRACTICE_RANGE_MAP,
-                            PRACTICE_RANGE_MODE,
-                            "Practice Range",
-                            false,
-                            &[1, 0],
-                        )
-                        .unwrap_or_else(GameMap::practice_range);
-                    lobby.assets.prepare(map)?
-                }
+                None => lobby.assets.prepare(lobby.maps.practice_launch_map())?,
             };
             Ok(Some(PreparedLaunch {
                 scene,

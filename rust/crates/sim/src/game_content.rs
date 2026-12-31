@@ -22,6 +22,7 @@ use orpheus_core::parse_guid;
 pub use orpheus_content::{JUNKENSTEIN_ENDLESS, JUNKENSTEIN_REVENGE, JunkensteinCard};
 pub const PRACTICE_RANGE_MAP: u64 = 0x0800_0000_0000_0688;
 pub const PRACTICE_RANGE_MODE: u64 = 0x0230_0000_0000_0018;
+pub(crate) const WORKSHOP_CHAMBER_MAP: u64 = 0x0800_0000_0000_0c48;
 pub(crate) const TUTORIAL_MODE: u64 = 0x0230_0000_0000_0019;
 pub const JUNKENSTEIN_MAP: u64 = 0x0800_0000_0000_06c9;
 pub const SPAWN_SPACING: f64 = 1.5;
@@ -1464,5 +1465,6 @@ fn hex_guid(text: &str) -> io::Result<u64> {
     })
 }
 
+mod skirmish;
 #[cfg(test)]
 mod tests;

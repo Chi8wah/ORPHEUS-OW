@@ -913,3 +913,122 @@ fn prepared_stock_bot_nano_boost_heal_and_mercy_resurrect() {
     );
     assert!(!revived.stock_script.as_ref().unwrap().faulted);
 }
+
+#[test]
+#[ignore = "tier:t3a-runtime: requires a prepared 104319 pack in ORPHEUS_RUNTIME_DIR"]
+fn prepared_hero_targets_keep_their_scripts_through_a_weapon_kill() {
+    // Tag the shared hero body graph looks for in a weapon's killing blow.
+    const WEAPON_HIT_TAG: u64 = 0x0d80_0000_0000_1e1e;
+    let runtime = crate::test_support::runtime::shared_runtime_104319()
+        .root_dir()
+        .to_path_buf();
+    let data = runtime.join("data");
+    let catalog = StockBotCatalog {
+        graphs: Arc::new(GraphStore::load(data.join("game_graphs_174.json.gz")).unwrap()),
+        codecs: Arc::new(CodecTable::load(data.join("statescript_codecs_174.json")).unwrap()),
+        mode: crate::game_content::PRACTICE_RANGE_MODE,
+        anim_timing: None,
+    };
+    let killer = 0xa000_0101;
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    room.enable_spatial_queries(
+        false,
+        Arc::new(crate::game_combat::tests::fixture_ground()),
+        crate::script_graph::RoomSpatialNeeds::Queries,
+    );
+    let mover = crate::mover::Mover::new(
+        Default::default(),
+        Arc::new(crate::contact_world::ContactWorld::new(Vec::new()).unwrap()),
+        [7.0, 0.0, 0.0],
+        0,
+        0x18,
+    )
+    .unwrap();
+    room.spawn_player_body(crate::game_combat::PlayerBodyState::new(
+        crate::game_replication::BodyId {
+            entity: killer,
+            generation: 1,
+        },
+        0xa000_8000,
+        0,
+        0,
+        0,
+        mover,
+        None,
+        100,
+        None,
+    ))
+    .unwrap();
+    room.prepare_spatial_frame(100).unwrap();
+    let frame = room.spatial_frame().unwrap();
+    let mut faults = Vec::new();
+    let mut heroes = 0;
+    for (&body, definition) in catalog.graphs.bodies() {
+        let Some(hero) = definition
+            .hero
+            .as_deref()
+            .and_then(|hero| u64::from_str_radix(hero.trim_start_matches("0x"), 16).ok())
+        else {
+            continue;
+        };
+        for tagged in [false, true] {
+            let mut bot = Bot::practice_target(
+                crate::game_bots::BOT_ENTITY,
+                hero,
+                body,
+                definition.name.clone(),
+                200.0,
+                [0.0, 0.0, 0.0],
+                0.0,
+                Default::default(),
+                100,
+            );
+            bot.slot = Some(3);
+            let mut script =
+                StockBotScript::start(&catalog, &bot, 100, BodyEntry::Initial).unwrap();
+            script.set_spatial_frame(Arc::clone(&frame));
+            for tick in 101..=130 {
+                script.advance(tick, &bot);
+            }
+            assert!(!script.faulted, "{} faulted while alive", definition.name);
+            let mut tags = crate::game_hitscan::DamageTags::EMPTY;
+            if tagged {
+                assert!(tags.push(WEAPON_HIT_TAG));
+            }
+            let impact = crate::game_hitscan::Impact {
+                boost_sources: Default::default(),
+                tags,
+                entity: bot.entity,
+                distance: 7.0,
+                damage: 70.0,
+                critical: false,
+                loadout: None,
+                impulse: None,
+                geometry: None,
+            };
+            script.on_death(
+                Death {
+                    time: 131.0 * f64::from(FRAME_MS as u32) / 1000.0,
+                    frame: 131,
+                    killer,
+                },
+                Some(&impact),
+            );
+            if script.faulted {
+                faults.push(format!(
+                    "{} (tagged: {tagged}): {:?}",
+                    definition.name,
+                    script.component.snapshot().map(|snapshot| snapshot
+                        .diagnostics
+                        .iter()
+                        .filter(|diagnostic| !diagnostic.server_only)
+                        .cloned()
+                        .collect::<Vec<_>>())
+                ));
+            }
+        }
+        heroes += 1;
+    }
+    assert!(heroes > 20, "only {heroes} hero bodies in the pack");
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}

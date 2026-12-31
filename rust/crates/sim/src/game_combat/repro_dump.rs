@@ -242,7 +242,7 @@ mod tests {
     #[test]
     fn dump_repro_json_caps_diagnostics_and_stays_within_5kb() {
         let mut room = RoomSimulation::new(Vec::new()).unwrap();
-        room.set_map_guid(0x0800_0000_0000_0001);
+        room.set_map(0x0800_0000_0000_0001, "");
         for tick in 0..MAX_REPRO_INPUT_SAMPLES as u32 {
             room.record_repro_input(ReproInputSample {
                 tick,

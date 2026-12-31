@@ -4,6 +4,84 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+### Native Workshop: scripts in any language
+
+- A script copied from a client in any of its 13 languages now loads from `Import Code`
+  and `--workshop-script`, whatever language the server runs in. Before, only English
+  scripts could be read.
+- The names come from the client's own files. The first start after this update
+  prepares the runtime pack again.
+- See [Workshop development](docs/WORKSHOP.md#scripts-copied-in-another-language) for
+  the limits.
+
+### Native Workshop: Import Code in every client language
+
+- `Import Code` looked up the Workshop Chamber by its English name, so it failed with
+  "no Workshop Chamber map" when the client's text language translates that name. It now
+  finds the map by its identity.
+- `ORPHEUS_PRACTICE_MAP` still takes the name in the client's language. Its GUID,
+  `0x0800000000000C48`, works in every language.
+
+### Native Workshop: in-game texts, effects and three sample modes
+
+- **Drawn by the client:** HUD texts, in-world texts, effects (spheres, lights and
+  similar) and small messages use the game's own Workshop scripts. Texts are
+  re-evaluated while shown and are also served at `/workshop/hud` with
+  `--debug-port`.
+- **Sample modes:** `assets/workshop/VAXTA.ow` (Workshop Chamber),
+  `tracer_warmup.ow` and `genji_duel.ow` (Practice Range). Import Code `VAXTA`
+  opens the aim trainer.
+- **Guide:** [Workshop development](docs/WORKSHOP.md) explains how the layer is
+  built, how to add an action, how to translate a mode and what is still missing.
+- **Known limits:** The `Ring` effect stays invisible and custom colours fall back
+  to the nearest named colour.
+
+### Native Workshop: dummy bots
+
+- **Dummy bots:** `Create Dummy Bot` and its companions, with facing, throttle,
+  held buttons, health, ammo and cooldown control. Bots carry and fire their
+  weapon on every map, keep their slot, team and player variables when they
+  respawn, show their health bar when hit and are named in the kill feed.
+  `Start`/`Stop Forcing Dummy Bot Name`, `Set Facing`, `Resurrect` and
+  `Start Forcing Player To Be Hero` work on them.
+- **Late hits:** A bot's old body counts as retired after it respawns, so a shot
+  that lands late still names a known attacker.
+- **Known limits:** Dummy bots deal damage with travelling projectiles, not with
+  hitscan weapons. The match clock is not driven by scripts.
+
+### Native Workshop: control flow, values, events and Import Code
+
+- **Rules:** Loops, `If`/`Else`, `For`, `While`, `Wait Until`, subroutines, array
+  variables, vector math and the `a ? b : c` form of If-Then-Else. An unknown
+  action or value now switches off only its own rule and is named in the log.
+- **Ammo:** `Ammo`, `Max Ammo` and `Set Ammo` use the weapon's own clip, also while
+  it fires. The count left when a volley ends is always sent to its owner, because
+  the client keeps the one it predicted. Checked in the client with Cassidy,
+  Tracer, Soldier: 76, Ana and Pharah: a rule that refills the clip after every shot
+  holds the count at its maximum and no reload starts.
+- **Events:** Damage, healing, final blows, eliminations, deaths, joins and
+  leaves raise their rules.
+- **Players:** `Set Player Allowed Heroes` and `Reset Player Hero Availability`
+  open the hero screen when needed. `Set Respawn Max Time` is honoured. Player
+  actions accept an array of players. Buttons, facing, throttle, health, damage
+  scales and ability cooldowns can be set.
+- **Teleports** are flagged in the movement record, so the client cuts to the
+  destination instead of sliding there.
+- **Late and scripted hits:** `Damage` and `Kill` name the attacker by body. A shot
+  that lands after its shooter died still names a known attacker. Before, either
+  one could stop the victim's script.
+- **Import Code:** In a custom game, `Settings` > `Import Code` loads
+  `assets/workshop/<CODE>.ow` from the server. The code is the file name, up to
+  eight letters or digits. The room moves to the Workshop Chamber in Skirmish, and
+  only the host can import, before the match starts. The mode belongs to that room
+  and wins over `--workshop-script`. `Mode Name` and `Description` from the
+  script's `settings` block fill the summary, and an unknown code shows the game's
+  own import error.
+- **Workshop Chamber:** `ORPHEUS_PRACTICE_MAP="Workshop Chamber"` opens the
+  Practice Range entry on that map in Skirmish.
+- **Known limit:** `Set Move Speed` does nothing for players: a speed scale other
+  than 1 in the movement record makes the client leave the match.
+
 ### Headless hero regressions and portable checks (2026-12-30)
 
 - Rebuild the runtime to pick up crouch hurt volumes aligned to the mover’s feet when a grounded standing rig loses all ground contact in its crouch clip. The adjustment preserves the relative positions and radii of the capsules. Original-client alignment remains unverified.

@@ -875,6 +875,7 @@ fn a_new_volley_reseeds_ammo_after_an_unacknowledged_stop() {
     let first = volley(true, 1, 1031_u32, 30, 29);
     let stopped = volley(false, 1, 1031_u32, 30, 29);
     let ended = volley(false, 3, 1050_u32, 28, 27);
+    let refilled = volley(false, 1, 1031_u32, 30, 30);
     let second = volley(true, 2, 1042_u32, 29, 28);
     let observer_second = encoder.project(&snapshot, View::Observer).unwrap();
     let mut stream = BodyStream::new(ENTITY);
@@ -968,6 +969,32 @@ fn a_new_volley_reseeds_ammo_after_an_unacknowledged_stop() {
             assert!(stream.arrived(chunk.last).advanced);
         }
         assert!(!stream.touched().contains(&intro));
+    }
+
+    // A clip refilled during the volley ends on the count it started from. The client
+    // counted down by itself, so that count still has to be written.
+    let mut stream = BodyStream::new(ENTITY);
+    stream.create_arrived();
+    let baseline = encoder.queue_full(&mut stream, &idle).unwrap();
+    stream.arrived(baseline.last);
+    let initial = encoder
+        .queue_delta(&mut stream, &idle, DeltaKind::InitialOwner(1001), 16)
+        .unwrap()
+        .unwrap();
+    stream.sent(initial.last);
+    stream.arrived(initial.last);
+    for (frame, state) in [(1031, &first), (1032, &refilled)] {
+        let chunk = encoder
+            .queue_delta(&mut stream, state, DeltaKind::Correction(frame), 16)
+            .unwrap()
+            .unwrap();
+        let sent = stream.sent(chunk.last).unwrap();
+        assert!(sent.changes.contains(&key), "frame {frame}");
+        assert_eq!(
+            sent.snapshot.instances[&RIFLE].variables.values[&AMMO],
+            Value::Integer(30)
+        );
+        stream.arrived(chunk.last);
     }
 
     let mut stream = BodyStream::new(ENTITY);

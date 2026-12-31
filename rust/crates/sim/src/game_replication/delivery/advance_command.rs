@@ -4,7 +4,7 @@ impl WorldDelivery {
     pub(in crate::game_replication) fn advance_command(
         &mut self,
         scene: &mut PreparedScene,
-        #[cfg_attr(not(feature = "lua-mods"), allow(unused_mut))] mut command: Command,
+        mut command: Command,
         pending: &mut Option<PendingCommand>,
         frame_us: u32,
         budget: usize,
@@ -16,6 +16,9 @@ impl WorldDelivery {
         let Some(id) = self.body.map(|body| body.id) else {
             return Ok((1, true));
         };
+        scene
+            .simulation_mut()
+            .apply_workshop_player_command(self.owner, &mut command);
         #[cfg(feature = "lua-mods")]
         {
             let injected = scene.simulation_mut().take_mod_injected_buttons(self.owner);
@@ -128,7 +131,7 @@ impl WorldDelivery {
                 stage_scripted_motion(runtime, mover);
             }
         }
-        let mut posed_buttons: Vec<u32> = Vec::new();
+        let mut posed_inputs: Vec<(u32, u32, u32)> = Vec::new();
         let dt = f64::from(frame_us) * movement_scale / 1_000_000.0;
         let stepped = mover.step_pending(
             rays,
@@ -138,7 +141,8 @@ impl WorldDelivery {
             || blockers.as_slice(),
             |mover, command| {
                 if alive {
-                    posed_buttons.push(command.buttons);
+                    let pose = mover.pose();
+                    posed_inputs.push((command.buttons, pose.flags, pose.air_ticks));
                     if let Some(frame) = &motion_frame {
                         // Use the resulting capsule on every posed frame, before
                         // saving it for owner correction or running body scripts.
@@ -216,21 +220,20 @@ impl WorldDelivery {
             },
         );
         let complete = pending.poses.len() == 0;
-        if alive && !posed_buttons.is_empty() {
+        if alive && !posed_inputs.is_empty() {
             if let Some(state) = simulation.player_body_mut(id) {
-                for buttons in posed_buttons {
-                    let pressed = buttons & !state.last_buttons;
-                    let released = state.last_buttons & !buttons;
-                    state.last_buttons = buttons;
-                    state.pending_pressed_buttons |= pressed;
-                    state.pending_released_buttons |= released;
+                for (buttons, pose_flags, air_ticks) in posed_inputs {
+                    state.record_posed_command(buttons, pose_flags, air_ticks);
                 }
             }
         }
         if let Some((frame, step, error)) = fault {
-            self.record_diagnostic(format!(
-                "body owner statescript stopped at frame {frame} during {step:?}: {error}"
-            ));
+            let message = format!(
+                "body {:08X} owner statescript stopped at frame {frame} during {step:?}: {error}",
+                id.entity
+            );
+            orpheus_core::log_warn!("statescript", "{message}");
+            self.record_diagnostic(message);
             #[cfg(any(test, feature = "test-support"))]
             {
                 self.owner_script_fault = Some(OwnerScriptFault {

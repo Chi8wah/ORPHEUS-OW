@@ -89,10 +89,9 @@ impl WorldDelivery {
             Ok(Some(record)) => record,
             Ok(None) => return,
             Err(error) => {
-                self.record_diagnostic(format!(
-                    "body {:08X} owner statescript stopped: {error}",
-                    id.entity
-                ));
+                let message = format!("body {:08X} owner statescript stopped: {error}", id.entity);
+                orpheus_core::log_warn!("statescript", "{message}");
+                self.record_diagnostic(message);
                 #[cfg(any(test, feature = "test-support"))]
                 {
                     self.owner_script_fault =
@@ -323,6 +322,7 @@ impl WorldDelivery {
         {
             let chunk = self.mode.full(scene.mode_ui()).map_err(invalid)?;
             self.push(Record::script(chunk, false));
+            self.workshop_ui.forget_texts();
             self.note_custom_mode_view(scene.custom_mode_view());
         }
         self.presentation_due = self.controller.latest_data() == 0
@@ -444,6 +444,8 @@ impl WorldDelivery {
                 self.queue_controller(scene, tick, self.select_open, self.assembly_choice)?;
                 self.refresh_selection = false;
             }
+            self.step_scripted_select(scene, tick)?;
+            self.step_workshop_ui(scene, now)?;
             self.sync_allow_select(scene, tick)?;
             self.sync_select_lock(scene, tick)?;
             self.sync_target_console(scene, tick)?;
@@ -472,6 +474,7 @@ impl WorldDelivery {
         }
         let phase_changed = previous.0 != current.0;
         let chunk = if phase_changed {
+            self.workshop_ui.forget_texts();
             self.mode.full(scene.mode_ui()).map_err(invalid)?
         } else {
             self.mode

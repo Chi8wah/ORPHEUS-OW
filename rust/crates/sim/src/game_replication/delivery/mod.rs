@@ -3,6 +3,10 @@ mod frame_send;
 mod readiness;
 mod remote_control;
 mod scene_presentation;
+mod scripted_select;
+mod workshop_ui;
+
+pub(super) use workshop_ui::WorkshopUi;
 
 pub(in crate::game_replication) use readiness::{
     command_prefix, ensure_script_chunk_fits, invalid,
@@ -54,6 +58,7 @@ pub(super) enum Delivery {
     BotControllerCreate,
     BotPossession {
         body: u32,
+        renames: u32,
     },
     RemotePlayerCreate(BodyId),
     RemotePlayerDestroy(BodyId),
@@ -173,6 +178,7 @@ impl WorldDelivery {
             payload_mode_view: None,
             objective_views: BTreeMap::new(),
             objective_placements: BTreeMap::new(),
+            workshop_ui: WorkshopUi::default(),
             practice_target_picker_open: false,
             practice_console_pos: None,
             payload_pose: None,
@@ -198,6 +204,7 @@ impl WorldDelivery {
             assembly_choice: None,
             assembly_confirmed: false,
             refresh_selection: false,
+            scripted_select: Default::default(),
             deferred_hero_pick: None,
             picker: None,
             team_controller_refresh: None,
@@ -297,6 +304,7 @@ impl WorldDelivery {
         self.payload_mode_view = None;
         self.objective_views.clear();
         self.objective_placements.clear();
+        self.workshop_ui = WorkshopUi::default();
         self.payload_pose = None;
         self.payload_cart_phase = None;
         self.payload_progress_bound = false;
@@ -715,12 +723,11 @@ impl WorldDelivery {
                 .bot_controllers
                 .get(&entity)
                 .is_some_and(|state| !state.created),
-            Delivery::BotPossession { body } => {
+            Delivery::BotPossession { body, renames } => {
                 self.tracks_current_bot(body)
-                    && self
-                        .bot_controllers
-                        .get(&entity)
-                        .is_some_and(|state| state.possessed == Some(body))
+                    && self.bot_controllers.get(&entity).is_some_and(|state| {
+                        state.possessed == Some(body) && state.renames == renames
+                    })
             }
             Delivery::RemotePlayerCreate(id) => {
                 matches!(
@@ -747,11 +754,12 @@ impl WorldDelivery {
                         stream.pending().any(|(pending, _, _)| pending == last)
                     })
             }
-            Delivery::ObjectiveScript { last } => {
-                self.objective_views.get(&entity).is_some_and(|view| {
-                    view.stream.latest_data() == last && view.stream.delivered() < last
-                })
-            }
+            Delivery::ObjectiveScript { last } => self
+                .objective_views
+                .get(&entity)
+                .map(|view| &view.stream)
+                .or_else(|| self.workshop_ui.effect_stream(entity))
+                .is_some_and(|stream| stream.latest_data() == last && stream.delivered() < last),
             Delivery::ObjectivePlacement { appearing } => {
                 self.objective_placements.get(&entity) == Some(&appearing)
             }
@@ -1123,7 +1131,7 @@ impl WorldDelivery {
                             state.created = true;
                         }
                     }
-                    (true, Delivery::BotPossession { body }) => {
+                    (true, Delivery::BotPossession { body, .. }) => {
                         if let Some(state) = self
                             .bot_controllers
                             .values_mut()
@@ -1213,6 +1221,8 @@ impl WorldDelivery {
                     (true, Delivery::ObjectiveScript { last }) => {
                         if let Some(view) = self.objective_views.get_mut(&record.update.entity) {
                             view.stream.arrived(last);
+                        } else {
+                            self.workshop_ui.effect_arrived(record.update.entity, last);
                         }
                     }
                     (true, Delivery::ObjectivePlacement { appearing }) => {

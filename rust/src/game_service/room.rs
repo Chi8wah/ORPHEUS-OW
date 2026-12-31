@@ -1118,10 +1118,9 @@ impl Room {
         }
         for death in deaths {
             if let Some(delay) = respawn_delay {
-                world
-                    .scene
-                    .simulation_mut()
-                    .schedule_player_respawn(death.body, now.saturating_add(delay));
+                let simulation = world.scene.simulation_mut();
+                let delay = simulation.limited_respawn_delay(death.owner, delay);
+                simulation.schedule_player_respawn(death.body, now.saturating_add(delay));
             }
             let killcam_header = world
                 .scene

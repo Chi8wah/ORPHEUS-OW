@@ -19,6 +19,7 @@ use super::{
 use crate::{
     commands::Command,
     game_bots::Bot,
+    game_instance::TeamMemberCounts,
     game_projectiles::predicted_sync,
     mover::sample_movement_flags,
     room_script_world::{
