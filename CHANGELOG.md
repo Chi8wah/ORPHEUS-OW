@@ -4,6 +4,12 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+### License: GNU AGPLv3
+
+- ORPHEUS is now distributed under the [GNU Affero General Public License v3.0](LICENSE)
+  (`AGPL-3.0-only`). Preserved upstream and prior MIT copyright notices are kept in
+  [NOTICE](NOTICE).
+
 ### Native Workshop: scripts in any language
 
 - A script copied from a client in any of its 13 languages now loads from `Import Code`
