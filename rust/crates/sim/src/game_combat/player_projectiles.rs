@@ -248,6 +248,7 @@ impl RoomSimulation {
                 proj_dir,
                 piercing_impacts,
                 stuck_without_anchor_pos,
+                first_bounce,
                 result,
             ) = {
                 let barrier_probe_fn = |origin: Vec3, direction: Vec3, reach: f64| {
@@ -302,6 +303,7 @@ impl RoomSimulation {
                     active.flight.detach_stuck_barrier();
                 }
                 active.flight.set_contact_interceptors(interceptors);
+                let was_airborne = !active.flight.touched_terrain;
                 let blast_radius = active.flight.blast_radius();
                 let direct_effect = active.flight.direct_effect();
                 let blast_effect = active.flight.blast_effect();
@@ -404,6 +406,7 @@ impl RoomSimulation {
                     proj_dir,
                     piercing_impacts,
                     stuck_without_anchor.then_some(stuck_pos),
+                    was_airborne && active.flight.touched_terrain,
                     result,
                 )
             };
@@ -552,6 +555,9 @@ impl RoomSimulation {
             match result {
                 Ok(None) => {
                     self.position_projectile_controller(entity, context.tick);
+                    if first_bounce {
+                        self.notify_projectile_landing(entity, context.tick);
+                    }
                     self.report_rebound_position(entity, context.tick);
                     continue;
                 }

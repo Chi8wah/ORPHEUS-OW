@@ -251,7 +251,10 @@ pub(super) fn registered_state_for_subject(
             if !node.server_only
                 && has_remote_state_slot()
                 && (flag(crate::schema::fields::SHAPE_FIELD_381879C1, true)
-                    || flag(crate::schema::fields::SHAPE_FIELD_381879C1, false))
+                    || flag(crate::schema::fields::SHAPE_FIELD_381879C1, false)
+                    || (field(fields, crate::schema::fields::SHAPE_FIELD_381879C1).is_null()
+                        && flag(crate::schema::fields::PLAYER_ABILITY_SCALAR_B, true)
+                        && flag(crate::schema::fields::SHAPE_FIELD_DFD8E2EA, false)))
                 && flag(crate::schema::fields::PET_ATTACH_PARAM_C, true)
                 && (field(fields, crate::schema::fields::SHAPE_FIELD_069FD7A5).is_null()
                     || script_expr::native_shape(
@@ -550,6 +553,29 @@ pub(super) fn immediate_self_damage(node: &Node, state: u16) -> Option<Immediate
                     | "m_amount"
                     | crate::schema::fields::SHAPE_FIELD_724CBA57
                     | "m_instigator" => true,
+                    crate::schema::fields::MODIFY_HEALTH_DAMAGE_TAGS => {
+                        !skip_dead_owner
+                            && value.as_array().is_some_and(|tags| {
+                                tags.len() <= super::world::MAX_HIT_TAGS
+                                    && tags.iter().all(|tag| {
+                                        script_expr::native_shape(
+                                            tag,
+                                            "STUStatescriptModifyHealthTag",
+                                            Some(crate::schema::fields::DAMAGE_TAG_ASSET),
+                                        ) && script_expr::named_shield_identifier(field(
+                                            tag,
+                                            crate::schema::fields::DAMAGE_TAG_ASSET,
+                                        ))
+                                        .is_some()
+                                    })
+                            })
+                    }
+                    crate::schema::fields::SHAPE_FIELD_F8EA2036 => {
+                        !skip_dead_owner
+                            && script_expr::native_shape(value, "STUConfigVarBool", Some("m_value"))
+                            && (field(value, "m_value").as_bool() == Some(true)
+                                || field(value, "m_value").as_u64() == Some(1))
+                    }
                     crate::schema::fields::CONFIG_VAR_MODIFIER
                     | crate::schema::fields::SHAPE_FIELD_430E83BE => value.as_u64() == Some(0),
                     _ => false,

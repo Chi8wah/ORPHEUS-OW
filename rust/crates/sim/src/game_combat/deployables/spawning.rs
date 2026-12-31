@@ -370,6 +370,36 @@ impl RoomSimulation {
             receiver.is_some(),
             component.is_some(),
         );
+        // A free-standing contact barrier occupies a single slot for its
+        // caster. Only retire it once the replacement has been admitted.
+        // Wall columns, attached shields and paired mover pads are distinct.
+        if is_barrier
+            && !solid_wall
+            && attach.is_none()
+            && !create_flags.has_character_mover
+            && entity_body_components.as_ref().is_some_and(|components| {
+                components.contains("STUContactSetComponent")
+                    && components.contains("STUPetComponent")
+                    && components.contains("STUHealthComponent")
+                    && !components.contains("STUProjectileVisualComponent")
+                    && !components.contains("STUWeaponComponent")
+            })
+        {
+            let replaced: Vec<_> = self
+                .iter_pets()
+                .filter(|(_, pet)| {
+                    pet.owner == owner
+                        && pet.team == team
+                        && pet.definition == definition
+                        && pet.attach.is_none()
+                        && pet.is_barrier
+                })
+                .map(|(wire, _)| wire)
+                .collect();
+            for wire in replaced {
+                self.despawn_room_pet(wire);
+            }
+        }
         let charge_ticks = if autonomous_kind == Some(AutonomousPetKind::ChargingCompanion) {
             186
         } else {
@@ -1132,20 +1162,23 @@ impl RoomSimulation {
                     .map(|(w, d)| (w, d.definition, d.position, d.owner)),
             )
             .collect();
+        let mut nearest = None;
         for &(wire, def, pos, owner) in &pads {
             let dist = (pos[0] - position[0])
                 .hypot(pos[2] - position[2])
                 .hypot(pos[1] - position[1]);
-            if dist <= 2.5 {
+            if dist <= 2.5 && nearest.is_none_or(|(best, _)| dist < best) {
                 if let Some(&(_, _, dest, _)) =
                     pads.iter().find(|&&(other_w, other_def, _, other_owner)| {
-                        other_w != wire && other_owner == owner && other_def == def
+                        other_w != wire
+                            && other_owner == owner
+                            && RoomPet::paired_definitions(graphs.as_deref(), def, other_def)
                     })
                 {
-                    return Some(([dest[0], dest[1] + 0.1, dest[2]], owner));
+                    nearest = Some((dist, ([dest[0], dest[1] + 0.1, dest[2]], owner)));
                 }
             }
         }
-        None
+        nearest.map(|(_, exit)| exit)
     }
 }

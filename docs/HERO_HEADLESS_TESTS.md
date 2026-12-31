@@ -8,6 +8,33 @@ Nine additional offline checks validate the live suite and its evidence rules.
 The table counts simulation tests only. H32 case execution,
 retail parity and original-client acceptance remain separate checks.
 
+## Practice Range casts
+
+Seven additional [prepared Runtime tests](../rust/src/game_service/tests/same_schedule/casts.rs)
+exercise the issues reported in [#249](https://github.com/leafall903/ORPHEUS/issues/249).
+They join one player over UDP, remove the scripted bots, send timed inputs and
+acknowledge the resulting owner packets. Run them with a prepared build 104319
+runtime selected in `ORPHEUS_RUNTIME_DIR`.
+
+```sh
+cargo test --locked --release -p orpheus --lib same_schedule::casts -- --ignored --test-threads=2
+```
+
+| Input | Required observation |
+| --- | --- |
+| Ashe E | One leased projectile, no extra launch, a stable resting point above the floor and eventual retirement |
+| Mei Q with full charge | One leased projectile through deployment and retirement, no extra launch |
+| Symmetra Shift | A single launched turret remains anchored after terrain contact |
+| Symmetra E, confirm, interact twice | Two simultaneous pads and a round trip between them |
+| Reaper E, confirm | The body reaches the marker and stays there after marker removal |
+| Mei E, confirm | Five distinct columns survive until the five-second expiry and leave the wire |
+| Winston E, retry, reset cooldown and recast | Cooldown rejects the early retry. The replacement retires the first dome before both can coexist |
+
+Each trace checks the caster's script diagnostics on every tick. These tests
+do not establish that every deployable script runs without diagnostics. They
+also leave turret attacks, damage to other players, visual effects, sounds and
+client stability to separate tests and live acceptance.
+
 ## Test boundaries
 
 The [room harness](../rust/crates/sim/src/game_combat/tests/hero_rooms.rs) uses

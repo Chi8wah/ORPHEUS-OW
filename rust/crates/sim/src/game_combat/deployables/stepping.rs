@@ -19,7 +19,15 @@ impl RoomSimulation {
                     p.parent_pet == Some(current)
                         || p.owner == current
                         || (*id != current
-                            && pair == Some((p.owner, p.definition, p.team))
+                            && pair.is_some_and(|(owner, definition, team)| {
+                                owner == p.owner
+                                    && team == p.team
+                                    && RoomPet::paired_definitions(
+                                        graphs.as_deref(),
+                                        definition,
+                                        p.definition,
+                                    )
+                            })
                             && p.can_pair(graphs.as_deref()))
                 })
                 .map(|(id, _)| id)

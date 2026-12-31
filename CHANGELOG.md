@@ -4,6 +4,19 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+### Practice Range casts and deployables
+
+- Rebounding projectiles retain a single prediction identity for the caster.
+  Dynamite settles on the floor and its landing timer retires it. Blizzard
+  uses the same prediction path.
+- Sentry Turrets stay at the point of impact. Teleporter pads accept Interact
+  from allies in both directions. Lua receives one `interact` edge for this
+  input, which previously triggered `weapon_swap`.
+- Shadow Step reaches the confirmed marker. Ice Wall columns expire together
+  and recasting Barrier Projector replaces the caster's previous dome.
+- [Headless checks](docs/HERO_HEADLESS_TESTS.md#practice-range-casts) cover
+  simulation and owner packets. Client visuals and audio still need a live run.
+
 ### Native Workshop: scripts in any language
 
 - A script copied from a client in any of its 13 languages now loads from `Import Code`

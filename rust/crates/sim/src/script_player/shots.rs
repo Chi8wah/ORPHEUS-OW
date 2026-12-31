@@ -341,11 +341,11 @@ impl PlayerBodyRuntime {
                 {
                     return None;
                 }
+                // Rebounding flights still use their advertised prediction lease.
+                // Sending an observed launch too gives the caster a second body.
                 let predicted = node.is_networked()
                     && local_prediction(node)
                     && predicted_sync(node, &mut evaluate).ok()?
-                    // The client ends its own copy on a body the server bounces off.
-                    && !ballistics.terrain_rebound.is_some_and(|r| r.off_actors())
                     && count == 1.0
                     && ballistics
                         .definition
