@@ -1386,32 +1386,30 @@ unsafe extern "system" fn worker(_param: *mut c_void) -> u32 {
     let _keep_gallery_mutex_alive = gallery_mutex;
     let mut loop_idx: u64 = 0;
     loop {
-        if loop_idx % 20 == 0 {
-            if guard_primary == InstallState::Waiting {
-                let res = unsafe { install_client_guard(base, img_hi, &PRIMARY_GUARD) };
-                guard_primary = res.state;
-                if guard_primary != InstallState::Waiting {
-                    log_line(&format!(
-                        "[relay-guard] {} {}: stage={} error={}",
-                        PRIMARY_GUARD.name,
-                        guard_primary.label(),
-                        res.stage,
-                        res.error
-                    ));
-                }
+        if guard_primary == InstallState::Waiting {
+            let res = unsafe { install_client_guard(base, img_hi, &PRIMARY_GUARD) };
+            guard_primary = res.state;
+            if guard_primary != InstallState::Waiting {
+                log_line(&format!(
+                    "[relay-guard] {} {}: stage={} error={}",
+                    PRIMARY_GUARD.name,
+                    guard_primary.label(),
+                    res.stage,
+                    res.error
+                ));
             }
-            if guard_secondary == InstallState::Waiting {
-                let res = unsafe { install_client_guard(base, img_hi, &SECONDARY_GUARD) };
-                guard_secondary = res.state;
-                if guard_secondary != InstallState::Waiting {
-                    log_line(&format!(
-                        "[relay-guard] {} {}: stage={} error={}",
-                        SECONDARY_GUARD.name,
-                        guard_secondary.label(),
-                        res.stage,
-                        res.error
-                    ));
-                }
+        }
+        if guard_secondary == InstallState::Waiting {
+            let res = unsafe { install_client_guard(base, img_hi, &SECONDARY_GUARD) };
+            guard_secondary = res.state;
+            if guard_secondary != InstallState::Waiting {
+                log_line(&format!(
+                    "[relay-guard] {} {}: stage={} error={}",
+                    SECONDARY_GUARD.name,
+                    guard_secondary.label(),
+                    res.stage,
+                    res.error
+                ));
             }
         }
         if preview == InstallState::Waiting && loop_idx % 20 == 0 {
