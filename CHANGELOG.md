@@ -4,6 +4,18 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+### Relay: minor client stability fixes
+
+- `owwfd_relay.dll` applies additional in-memory `1.74.0.0.104319` client
+  stability guards once the client finishes unpacking (`ORPHEUS_RELAY_CLIENT_GUARD=1`
+  by default; set `0` to disable or `extra` for extended mode).
+
+### License: GNU AGPLv3
+
+- ORPHEUS is now distributed under the [GNU Affero General Public License v3.0](LICENSE)
+  (`AGPL-3.0-only`). Preserved upstream and prior MIT copyright notices are kept in
+  [NOTICE](NOTICE).
+
 ### Practice Range casts and deployables
 
 - Rebounding projectiles retain a single prediction identity for the caster.
